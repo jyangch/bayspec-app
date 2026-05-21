@@ -1,6 +1,6 @@
 <p align="center">
   <a href="https://huggingface.co/spaces/jyangch/bayspec">
-    <img src="static/logo.svg" alt="BaySpec" height="72">
+    <img src="static/logo.svg" alt="BaySpec App" height="72">
   </a>
 </p>
 
@@ -18,12 +18,12 @@
 
 ---
 
-BaySpec is the browser-side companion to the
-[`bayspec`](https://github.com/jyangch/bayspec) library. Drop in OGIP
-spectra, compose models from four component libraries, and run a Bayesian
-sampler or maximum-likelihood optimizer — without writing a line of glue
-code. Progress streams back live over SSE, and the whole session
-export/imports as a single JSON.
+**BaySpec App** is a browser front-end for the
+[`bayspec`](https://github.com/jyangch/bayspec) library — drop in OGIP
+spectra, compose models from several component libraries, and run a
+Bayesian sampler or maximum-likelihood optimizer without writing a line
+of glue code. Inference progress streams back live over SSE, and a whole
+session export/imports as a single JSON.
 
 > **Try it now** → [huggingface.co/spaces/jyangch/bayspec](https://huggingface.co/spaces/jyangch/bayspec)
 
@@ -32,16 +32,18 @@ export/imports as a single JSON.
 - **Drag-in OGIP spectra.** Source / background / response triplets parse
   on upload; metadata, counts, exposure, and effective area surface
   immediately.
-- **Four component libraries.** Local (`bayspec`), `astromodels`, XSPEC
-  (when available), and your own Python functions registered live from the
-  Model page. Compose with simple algebra: `tbabs * cpl`.
+- **Four component libraries.** Local (`bayspec`), `astromodels`, `Xspec`
+  (when available), and your own Python functions registered live from
+  the Model page. Compose with simple algebra: `tbabs * cpl`.
 - **Auto-paired inference.** Every Data ↔ Model binding becomes a fitting
   pair. Tweak, freeze, or link parameters across pairs.
-- **emcee, ultranest, ML.** Bayesian samplers by default, plus a
-  maximum-likelihood optimizer for quick checks. Live progress over SSE.
-- **Recent runs at a glance.** Last 3 inferences as chips in the Inference
-  panel, with a stale-binding warning if the displayed run no longer
-  matches the current setup.
+- **Four inference backends.** Two Bayesian samplers — `emcee` (MCMC)
+  and `MultiNest` (nested sampling) — plus two maximum-likelihood
+  optimisers (`lmfit` and `iminuit`) for quick checks. Progress streams
+  over SSE.
+- **Recent runs at a glance.** Last 3 inferences as chips in the
+  Inference panel, with a stale-binding warning if the displayed run no
+  longer matches the current setup.
 - **Compare runs.** Side-by-side best-fit ± 1σ across history entries,
   CSV-exportable.
 - **Save & resume.** Bundle every UI choice and parameter into a portable
@@ -67,21 +69,24 @@ uvicorn main:app --reload
 ```
 
 Open <http://127.0.0.1:8000> and follow the workflow:
-**Data** (upload spectra) → **Model** (pick or compose components, bind to
-a Data container) → **Inference** (configure sampler, run, inspect
+**Data** (upload spectra) → **Model** (pick or compose components, bind
+to a Data container) → **Inference** (configure sampler, run, inspect
 posterior).
 
-### XSPEC components (optional)
+### Optional components
 
-The XSPEC library tab activates only if `xspec` is importable in your
-Python environment. The rest of the app works without it.
+- **`Xspec` model library** — the XSPEC tab activates only if `xspec` is
+  importable in your Python environment.
+- **MultiNest sampler** — requires `pymultinest`; without it, `emcee`,
+  `lmfit`, and `iminuit` remain available.
 
 ## Run on Hugging Face Spaces
 
 A live, public deployment lives at
-<https://huggingface.co/spaces/jyangch/bayspec>. This repo doubles as a
-Docker-SDK Space — the YAML header at the top of this README and the
-`Dockerfile` are everything HF needs to build and serve the app.
+<https://huggingface.co/spaces/jyangch/bayspec>. The Space is a Docker
+SDK build of this repo — the included `Dockerfile` plus a small YAML
+header on the Space-side README are everything HF needs to build and
+serve the app.
 
 The HF free tier resets the filesystem on container restart, so uploaded
 FITS files and exported fits are lost between sleeps. Enable Persistent
@@ -105,9 +110,9 @@ keyed by a cookie; restarting the server clears every session.
 
 ## Citation and upstream
 
-BaySpec is a front-end. The fitting machinery lives in the
-[`bayspec`](https://pypi.org/project/bayspec/) library — please cite that
-project when publishing results.
+BaySpec App is a front-end. The fitting machinery lives in the
+[`bayspec`](https://pypi.org/project/bayspec/) library — please cite
+that project when publishing results.
 
 ## License
 
