@@ -12,7 +12,13 @@ RUN useradd --create-home --uid 1000 app
 WORKDIR /home/app
 
 COPY --chown=app:app requirements.txt ./
-RUN pip install -r requirements.txt
+# ultranest ships a Cython sdist without prebuilt Linux wheels; install
+# build-essential for pip build, then purge it to keep the final image slim.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends build-essential \
+    && pip install -r requirements.txt \
+    && apt-get purge -y --auto-remove build-essential \
+    && rm -rf /var/lib/apt/lists/*
 
 COPY --chown=app:app . .
 
