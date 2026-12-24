@@ -29,18 +29,30 @@ session export/imports as a single JSON.
 
 ## Highlights
 
-- **Drag-in OGIP spectra.** Source / background / response triplets parse
-  on upload; metadata, counts, exposure, and effective area surface
-  immediately.
-- **Four component libraries.** Local (`bayspec`), `astromodels`, `Xspec`
-  (when available), and your own Python functions registered live from
+- **Drag-in OGIP Type I & II spectra.** Source / background / response
+  files (`PHA`/`PHA2`, `RSP`/`RSP2`, `RMF`/`RMF2`, `ARF`/`ARF2` with
+  optional row / `EXTVER` indices) parse on upload; supports
+  `threshold` and Kaastra & Bleeker (2016) `optimal` grouping/rebinning,
+  scalar or `(t1, t2)` time intervals, per-unit weights, and integration
+  grid settings.
+- **Four component libraries.** Local (`bayspec` 0.5+, including
+  time-dependent synchrotron models `uzsync` and `eatssync`),
+  `astromodels`, `Xspec` (with `abund`, `xsect`, and `cosmo` controls
+  when installed), and your own Python functions registered live from
   the Model page. Compose with simple algebra: `tbabs * cpl`.
 - **Auto-paired inference.** Every Data ↔ Model binding becomes a fitting
   pair. Tweak, freeze, or link parameters across pairs.
-- **Four inference backends.** Two Bayesian samplers — `emcee` (MCMC)
-  and `MultiNest` (nested sampling) — plus two maximum-likelihood
-  optimisers (`lmfit` and `iminuit`) for quick checks. Progress streams
-  over SSE.
+- **Seven inference backends.** Five Bayesian samplers — `emcee` (MCMC),
+  `ultranest`, `dynesty`, `nautilus`, and `multinest` (nested sampling)
+  — plus two maximum-likelihood optimisers (`lmfit` and `iminuit`) with
+  bootstrap uncertainties. Availability is detected automatically at
+  startup, progress streams over SSE, and multi-core `n_workers` is
+  supported for native models.
+- **Interactive Analyzer & Flux calculator.** Parameter summaries
+  (including 1σ and 90% CIs), statistics (with optional unit weights),
+  information criteria (`AIC`, `AICc`, `BIC`, `WAIC`, `lnZ`), interactive
+  corner/data/model plots, integrated energy & photon flux computation,
+  and one-click `.zip` export.
 - **Recent runs at a glance.** Last 3 inferences as chips in the
   Inference panel, with a stale-binding warning if the displayed run no
   longer matches the current setup.
@@ -55,11 +67,11 @@ session export/imports as a single JSON.
 
 ## Quickstart
 
-Requires Python 3.12+.
+Requires Python 3.12+ and `bayspec>=0.5.0`.
 
 ```sh
-git clone https://github.com/jyangch/bayspec_app.git
-cd bayspec_app
+git clone https://github.com/jyangch/bayspec-app.git
+cd bayspec-app
 
 python -m venv .venv
 source .venv/bin/activate
@@ -71,14 +83,20 @@ uvicorn main:app --reload
 Open <http://127.0.0.1:8000> and follow the workflow:
 **Data** (upload spectra) → **Model** (pick or compose components, bind
 to a Data container) → **Inference** (configure sampler, run, inspect
-posterior).
+posterior and flux).
 
 ### Optional components
 
-- **`Xspec` model library** — the XSPEC tab activates only if `xspec` is
-  importable in your Python environment.
-- **MultiNest sampler** — requires `pymultinest`; without it, `emcee`,
-  `lmfit`, and `iminuit` remain available.
+- **Pure-pip nested samplers (`ultranest`, `dynesty`, `nautilus`)** —
+  installed automatically via `bayspec[samplers]>=0.5.0` in
+  `requirements.txt`. Note that `nautilus` requires at least 2 free
+  parameters.
+- **`Xspec` model library** — the XSPEC tab activates only if
+  `xspec-models-cxc` (with HEASoft / Xspec ≥ 12.12.1) is importable in
+  your Python environment.
+- **MultiNest sampler** — requires compiled MultiNest + `pymultinest`;
+  without it, `emcee`, `ultranest`, `dynesty`, `nautilus`, `lmfit`, and
+  `iminuit` remain available.
 
 ## Run on Hugging Face Spaces
 

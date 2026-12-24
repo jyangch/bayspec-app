@@ -1,12 +1,22 @@
 import asyncio
 import contextlib
+import importlib.util
 import json
+import math
+import os
 from pathlib import Path
 import re
 import threading
 import time
 import uuid
 
+os.environ.setdefault('MPLBACKEND', 'Agg')
+
+import matplotlib
+
+matplotlib.use('Agg')
+
+import bayspec
 from bayspec.model.local import local_models as _local_models
 from fastapi import FastAPI, File, Form, Request, UploadFile
 from fastapi.responses import HTMLResponse, PlainTextResponse, Response, StreamingResponse
@@ -15,11 +25,79 @@ from fastapi.templating import Jinja2Templates
 
 import state
 
-app = FastAPI(title='BaySpec')
+_MPL_LOCK = threading.Lock()
+_MULTINEST_LOCK = threading.Lock()
+
+_BAYESIAN_SAMPLERS = ('emcee', 'ultranest', 'dynesty', 'nautilus', 'multinest')
+_OPTIMIZERS = ('lmfit', 'iminuit')
+_ALL_BACKENDS = (*_BAYESIAN_SAMPLERS, *_OPTIMIZERS)
+_BACKGROUND_STATS = ('cstat', 'ppstat')
+_DYNESTY_SAMPLE_CHOICES = ('auto', 'unif', 'rwalk', 'slice', 'rslice', 'hslice')
+_ULTRANEST_STEP_CHOICES = ('', 'slice')
+_CPU_COUNT = os.cpu_count() or 1
+
+
+def _detect_available_backends() -> dict[str, bool]:
+    """Probe which inference samplers and optimizers are usable in this environment."""
+
+    module_map = {
+        'emcee': 'emcee',
+        'ultranest': 'ultranest',
+        'dynesty': 'dynesty',
+        'nautilus': 'nautilus',
+        'lmfit': 'lmfit',
+        'iminuit': 'iminuit',
+    }
+    available = {
+        name: importlib.util.find_spec(mod) is not None for name, mod in module_map.items()
+    }
+    try:
+        import pymultinest  # noqa: F401
+
+        available['multinest'] = True
+    except (ImportError, OSError, SystemExit):
+        available['multinest'] = False
+
+    return available
+
+
+def _has_custom_model_in_pairs(s: dict, pairs: list[dict] | None = None) -> bool:
+    """Return True if any paired model uses a dynamically registered user class."""
+
+    custom_classes = tuple(
+        cls for cls in s.get('custom_models', {}).values() if isinstance(cls, type)
+    )
+    if not custom_classes:
+        return False
+
+    target_pairs = pairs if pairs is not None else s.get('infer_state', {}).get('pairs', [])
+    model_keys = [p['model'] for p in target_pairs if 'model' in p]
+    for mk in model_keys:
+        mo = s.get('model', {}).get(mk)
+        if mo is None:
+            continue
+        if isinstance(mo, custom_classes):
+            return True
+        mdicts = getattr(mo, 'mdicts', None)
+        if isinstance(mdicts, dict) and any(isinstance(c, custom_classes) for c in mdicts.values()):
+            return True
+
+    return False
+
+
+_AVAILABLE_BACKENDS = _detect_available_backends()
+
+app = FastAPI(title='BaySpec App')
 app.mount('/static', StaticFiles(directory='static'), name='static')
 templates = Jinja2Templates(directory='templates')
 templates.env.globals['zip'] = zip
 templates.env.globals['local_model_names'] = list(_local_models.keys())
+templates.env.globals['bayspec_version'] = bayspec.__version__
+templates.env.globals['available_backends'] = _AVAILABLE_BACKENDS
+templates.env.globals['cpu_count'] = _CPU_COUNT
+templates.env.globals['dynesty_sample_choices'] = _DYNESTY_SAMPLE_CHOICES
+templates.env.globals['ultranest_step_choices'] = _ULTRANEST_STEP_CHOICES
+templates.env.globals['has_custom_model_in_pairs'] = _has_custom_model_in_pairs
 
 
 def _label(text: str) -> str:
@@ -191,21 +269,105 @@ def _parse_notc(notc_str: str):
 
 
 def _parse_optional_int(val: str | None) -> int | None:
-    if val is None or val == '':
+    if val is None or val.strip() == '':
         return None
     return int(float(val))
 
 
 def _parse_optional_float(val: str | None) -> float | None:
-    if val is None or val == '':
+    if val is None or val.strip() == '':
         return None
     return float(val)
 
 
-def _build_grpg_rebn(min_evt, min_sigma, max_bin) -> dict | None:
-    if min_evt is None and min_sigma is None and max_bin is None:
+def _parse_time_input(val: str | None) -> float | tuple[float, float] | None:
+    """Parse a scalar time or a ``(t1, t2)`` interval string for bayspec 0.5+."""
+
+    if val is None or not val.strip():
         return None
-    return {'min_evt': min_evt, 'min_sigma': min_sigma, 'max_bin': max_bin}
+
+    text = val.strip()
+    if (text.startswith('(') and text.endswith(')')) or (
+        text.startswith('[') and text.endswith(']')
+    ):
+        text = text[1:-1].strip()
+
+    if ',' in text or ';' in text:
+        parts = [p.strip() for p in re.split(r'[,;]', text) if p.strip()]
+        if len(parts) != 2:
+            raise ValueError(f"Time interval must have two bounds 't1, t2', got: {val!r}")
+        t1, t2 = float(parts[0]), float(parts[1])
+        if not (math.isfinite(t1) and math.isfinite(t2)) or not (t1 < t2):
+            raise ValueError(f'Time interval must satisfy finite t1 < t2, got: {val!r}')
+        return (t1, t2)
+
+    try:
+        scalar = float(text)
+    except ValueError:
+        m = re.match(
+            r'^([+-]?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)\s*(?:-|\.\.)\s*'
+            r'([+-]?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)$',
+            text,
+        )
+        if not m:
+            raise ValueError(
+                f"Time must be a number or interval 't1, t2' / 't1-t2', got: {val!r}"
+            ) from None
+        t1, t2 = float(m.group(1)), float(m.group(2))
+        if not (math.isfinite(t1) and math.isfinite(t2)) or not (t1 < t2):
+            raise ValueError(f'Time interval must satisfy finite t1 < t2, got: {val!r}') from None
+        return (t1, t2)
+
+    if not math.isfinite(scalar):
+        raise ValueError(f'Time must be finite, got: {val!r}')
+    return scalar
+
+
+def _wrap_indexed_path(
+    path: str | None,
+    idx: int | None,
+    *,
+    label: str,
+    min_idx: int,
+) -> str | tuple[str, int] | None:
+    """Attach an optional OGIP Type II row/EXTVER index to a saved file path."""
+
+    if idx is not None and idx < min_idx:
+        raise ValueError(f'{label} index must be >= {min_idx}, got {idx}')
+    if path is None:
+        return None
+    if idx is not None:
+        return (path, idx)
+    return path
+
+
+def _build_grpg_rebn(
+    method: str | None,
+    min_evt: int | None,
+    min_nevt: int | None,
+    min_sigma: float | None,
+    max_bin: int | None,
+) -> dict | None:
+    """Build a bayspec 0.5+ grouping/rebinning rule dict, or None when inactive."""
+
+    chosen = (method or 'threshold').strip().lower()
+    if chosen not in ('threshold', 'optimal'):
+        raise ValueError(f'Unsupported grouping method: {method!r}')
+
+    has_threshold = any(v is not None for v in (min_evt, min_nevt, min_sigma, max_bin))
+    if chosen == 'threshold' and not has_threshold:
+        return None
+
+    rule: dict[str, str | int | float] = {'method': chosen}
+    if min_evt is not None:
+        rule['min_evt'] = min_evt
+    if min_nevt is not None:
+        rule['min_nevt'] = min_nevt
+    if min_sigma is not None:
+        rule['min_sigma'] = min_sigma
+    if max_bin is not None:
+        rule['max_bin'] = max_bin
+    return rule
 
 
 def _classify_spec_file(filename: str) -> str | None:
@@ -224,90 +386,28 @@ def _classify_spec_file(filename: str) -> str | None:
     return None
 
 
-def _counts_plot_div(unit) -> str:
-    """Counts spectrum (CE style): src + bkg + net as point + x/y error bars,
-    matching bayspec's Plot.dataunit visual."""
-    import plotly.graph_objects as go
+def _counts_plot_div(unit, style: str = 'CE') -> str:
+    """Render a DataUnit spectrum via bayspec 0.5+ ``Plot.dataunit``."""
+
+    from bayspec.util.plot import Plot
     import plotly.offline as pyo
 
-    x = unit.rsp_chbin_mean.astype(float)
-    half_w = unit.rsp_chbin_width.astype(float) / 2
-
-    def _err_x():
-        return dict(
-            type='data',
-            symmetric=False,
-            array=half_w,
-            arrayminus=half_w,
-            thickness=1.2,
-            width=0,
-        )
-
-    def _err_y(arr):
-        return dict(type='data', array=arr, thickness=1.2, width=0)
-
-    fig = go.Figure()
-
-    src_y = unit.src_ctsspec.astype(float)
-    src_e = unit.src_ctsspec_error.astype(float)
-    fig.add_trace(
-        go.Scatter(
-            x=x,
-            y=src_y,
-            mode='markers',
-            name='Source',
-            error_x=_err_x(),
-            error_y=_err_y(src_e),
-            marker=dict(symbol='circle', size=3, color='#4F46E5'),
-        )
-    )
-
-    try:
-        bkg_y = unit.bkg_ctsspec.astype(float)
-        bkg_e = unit.bkg_ctsspec_error.astype(float)
-        fig.add_trace(
-            go.Scatter(
-                x=x,
-                y=bkg_y,
-                mode='markers',
-                name='Background',
-                error_x=_err_x(),
-                error_y=_err_y(bkg_e),
-                marker=dict(symbol='circle', size=3, color='#64748B'),
-            )
-        )
-    except Exception:
-        pass
-
-    try:
-        net_y = unit.net_ctsspec.astype(float)
-        net_e = unit.net_ctsspec_error.astype(float)
-        fig.add_trace(
-            go.Scatter(
-                x=x,
-                y=net_y,
-                mode='markers',
-                name='Net',
-                error_x=_err_x(),
-                error_y=_err_y(net_e),
-                marker=dict(symbol='circle', size=3, color='#10B981'),
-            )
-        )
-    except Exception:
-        pass
-
+    plot_style = style if style in ('CE', 'CC') else 'CE'
+    fig = Plot.dataunit(unit, ploter='plotly', style=plot_style).fig
     fig.update_layout(
-        xaxis=dict(title='Energy (keV)', type='log', showgrid=True, gridcolor='#F1F5F9'),
-        yaxis=dict(title='Counts s⁻¹ keV⁻¹', type='log', showgrid=True, gridcolor='#F1F5F9'),
         template='simple_white',
-        margin=dict(l=65, r=20, t=20, b=50),
+        margin=dict(l=65, r=20, t=24, b=50),
         height=420,
         width=None,
         showlegend=True,
         legend=dict(
             orientation='h',
-            x=0.0, y=1.02, xanchor='left', yanchor='bottom',
-            bgcolor='rgba(0,0,0,0)', borderwidth=0
+            x=0.0,
+            y=1.02,
+            xanchor='left',
+            yanchor='bottom',
+            bgcolor='rgba(0,0,0,0)',
+            borderwidth=0,
         ),
         font=dict(family='Inter, system-ui, sans-serif', size=12, color='#0F172A'),
         paper_bgcolor='#FFFFFF',
@@ -378,9 +478,7 @@ async def create_container(request: Request, data_key: str = Form('')):
     else:
         from bayspec.data.data import Data
 
-        d = Data()
-        d.data = d.data
-        s['data'][requested] = d
+        s['data'][requested] = Data()
         s['data_state'][requested] = {'model_binding': None, 'units': {}}
         resp = _render_container_list_s(s, request)
     if is_new:
@@ -436,15 +534,27 @@ async def add_unit_to_container(
     rsp: UploadFile | None = File(None),
     rmf: UploadFile | None = File(None),
     arf: UploadFile | None = File(None),
+    src_idx: str | None = Form(None),
+    bkg_idx: str | None = Form(None),
+    rsp_idx: str | None = Form(None),
+    rmf_idx: str | None = Form(None),
+    arf_idx: str | None = Form(None),
     stat: str = Form('pgstat'),
     notc_str: str = Form(''),
+    grpg_method: str = Form('threshold'),
     grpg_min_evt: str | None = Form(None),
+    grpg_min_nevt: str | None = Form(None),
     grpg_min_sigma: str | None = Form(None),
     grpg_max_bin: str | None = Form(None),
+    rebn_method: str = Form('threshold'),
     rebn_min_evt: str | None = Form(None),
+    rebn_min_nevt: str | None = Form(None),
     rebn_min_sigma: str | None = Form(None),
     rebn_max_bin: str | None = Form(None),
     time: str | None = Form(None),
+    weight: str | None = Form(None),
+    negrid: str | None = Form(None),
+    ntgrid: str | None = Form(None),
 ):
     sid, s, _ = _session(request)
     if data_key not in s['data']:
@@ -489,15 +599,28 @@ async def add_unit_to_container(
         'rsp_path': paths['rsp'],
         'rmf_path': paths['rmf'],
         'arf_path': paths['arf'],
+        'src_idx': src_idx,
+        'bkg_idx': bkg_idx,
+        'rsp_idx': rsp_idx,
+        'rmf_idx': rmf_idx,
+        'arf_idx': arf_idx,
         'stat': stat,
         'notc_str': notc_str,
+        'grpg_method': grpg_method,
         'grpg_min_evt': grpg_min_evt,
+        'grpg_min_nevt': grpg_min_nevt,
         'grpg_min_sigma': grpg_min_sigma,
         'grpg_max_bin': grpg_max_bin,
+        'rebn_method': rebn_method,
         'rebn_min_evt': rebn_min_evt,
+        'rebn_min_nevt': rebn_min_nevt,
         'rebn_min_sigma': rebn_min_sigma,
         'rebn_max_bin': rebn_max_bin,
         'time': time,
+        'weight': weight,
+        'negrid': negrid,
+        'ntgrid': ntgrid,
+        'warning': None,
         'error': None,
     }
 
@@ -506,32 +629,79 @@ async def add_unit_to_container(
         dst['units'][requested] = form_state
         return _render_container_s(data_key, s, request)
 
+    if stat in _BACKGROUND_STATS and paths['bkg'] is None:
+        form_state['error'] = (
+            f"Statistic '{stat}' requires a background spectrum (bkg). "
+            "Upload a background file or switch to 'pstat' for source-only Poisson data."
+        )
+        dst['units'][requested] = form_state
+        return _render_container_s(data_key, s, request)
+
+    if stat == 'pstat' and paths['bkg'] is not None:
+        form_state['warning'] = (
+            "Background file provided with stat='pstat', which ignores the background. "
+            "Consider 'pgstat', 'cstat', or 'ppstat' to include it."
+        )
+
     try:
         notc = _parse_notc(notc_str)
         grpg = _build_grpg_rebn(
+            grpg_method,
             _parse_optional_int(grpg_min_evt),
+            _parse_optional_int(grpg_min_nevt),
             _parse_optional_float(grpg_min_sigma),
             _parse_optional_int(grpg_max_bin),
         )
         rebn = _build_grpg_rebn(
+            rebn_method,
             _parse_optional_int(rebn_min_evt),
+            _parse_optional_int(rebn_min_nevt),
             _parse_optional_float(rebn_min_sigma),
             _parse_optional_int(rebn_max_bin),
         )
+        parsed_time = _parse_time_input(time)
+        parsed_weight = _parse_optional_float(weight)
+        parsed_negrid = _parse_optional_int(negrid)
+        parsed_ntgrid = _parse_optional_int(ntgrid)
+
+        src_input = _wrap_indexed_path(
+            paths['src'], _parse_optional_int(src_idx), label='src', min_idx=0
+        )
+        bkg_input = _wrap_indexed_path(
+            paths['bkg'], _parse_optional_int(bkg_idx), label='bkg', min_idx=0
+        )
+        rsp_input = _wrap_indexed_path(
+            paths['rsp'], _parse_optional_int(rsp_idx), label='rsp', min_idx=1
+        )
+        rmf_input = _wrap_indexed_path(
+            paths['rmf'], _parse_optional_int(rmf_idx), label='rmf', min_idx=1
+        )
+        arf_input = _wrap_indexed_path(
+            paths['arf'], _parse_optional_int(arf_idx), label='arf', min_idx=1
+        )
+
         from bayspec.data.data import DataUnit
 
-        du = DataUnit(
-            src=paths['src'],
-            bkg=paths['bkg'],
-            rsp=paths['rsp'],
-            rmf=paths['rmf'],
-            arf=paths['arf'],
-            stat=stat,
-            notc=notc,
-            grpg=grpg,
-            rebn=rebn,
-            time=_parse_optional_float(time),
-        )
+        du_kwargs = {
+            'src': src_input,
+            'bkg': bkg_input,
+            'rsp': rsp_input,
+            'rmf': rmf_input,
+            'arf': arf_input,
+            'stat': stat,
+            'notc': notc,
+            'grpg': grpg,
+            'rebn': rebn,
+            'time': parsed_time,
+        }
+        if parsed_weight is not None:
+            du_kwargs['weight'] = parsed_weight
+        if parsed_negrid is not None:
+            du_kwargs['negrid'] = parsed_negrid
+        if parsed_ntgrid is not None:
+            du_kwargs['ntgrid'] = parsed_ntgrid
+
+        du = DataUnit(**du_kwargs)
         du.name = requested
         container[requested] = du
     except Exception as exc:
@@ -557,14 +727,14 @@ async def delete_unit_from_container(data_key: str, unit_key: str, request: Requ
 
 
 @app.get('/data/containers/{data_key}/units/{unit_key}/plot', response_class=HTMLResponse)
-async def unit_plot(data_key: str, unit_key: str, request: Request):
+async def unit_plot(data_key: str, unit_key: str, request: Request, style: str = 'CE'):
     _, s, _ = _session(request)
     container = s['data'].get(data_key)
     du = container.data.get(unit_key) if container is not None else None
     if du is None:
         return HTMLResponse("<p class='alert alert-warning'>Unit not found.</p>")
     try:
-        return HTMLResponse(_counts_plot_div(du))
+        return HTMLResponse(_counts_plot_div(du, style=style))
     except Exception as exc:
         return HTMLResponse(f"<p class='alert alert-danger'>Plot error: {exc}</p>")
 
@@ -732,7 +902,7 @@ async def delete_model(mkey: str, request: Request):
     return resp
 
 
-XSPEC_ABUND_CHOICES = ['angr', 'aspl', 'feld', 'aneb', 'grsa', 'wilm', 'lodd', 'lpgp']
+XSPEC_ABUND_CHOICES = ['angr', 'aspl', 'feld', 'aneb', 'grsa', 'wilm', 'lodd', 'lpgp', 'lpgs']
 XSPEC_XSECT_CHOICES = ['bcmc', 'obcm', 'vern']
 
 
@@ -745,6 +915,9 @@ async def add_component(
     comp_key: str = Form(''),
     xspec_abund: str = Form(''),
     xspec_xsect: str = Form(''),
+    xspec_h0: str = Form(''),
+    xspec_q0: str = Form(''),
+    xspec_lambda0: str = Form(''),
 ):
     _, s, _ = _session(request)
     ckey = _safe_key(comp_key.strip()) if comp_key.strip() else comp_type
@@ -759,7 +932,7 @@ async def add_component(
         return _render_model_card(mkey, s, request)
     if library == 'xspec':
         try:
-            from bayspec.model.xspec import abund as _abund, xsect as _xsect
+            from bayspec.model.xspec import abund as _abund, cosmo as _cosmo, xsect as _xsect
 
             if xspec_abund in XSPEC_ABUND_CHOICES:
                 _abund(xspec_abund)
@@ -767,6 +940,14 @@ async def add_component(
             if xspec_xsect in XSPEC_XSECT_CHOICES:
                 _xsect(xspec_xsect)
                 s['model_state'].setdefault(mkey, {})['xspec_xsect'] = xspec_xsect
+            if any(v.strip() for v in (xspec_h0, xspec_q0, xspec_lambda0)):
+                cosmo_cfg = {
+                    'h0': float(xspec_h0) if xspec_h0.strip() else 70.0,
+                    'q0': float(xspec_q0) if xspec_q0.strip() else 0.0,
+                    'lambda0': float(xspec_lambda0) if xspec_lambda0.strip() else 0.73,
+                }
+                _cosmo(cosmo_cfg)
+                s['model_state'].setdefault(mkey, {})['xspec_cosmo'] = cosmo_cfg
         except Exception as exc:
             s['model_state'].setdefault(mkey, {})['error'] = f'XSPEC config error: {exc}'
             return _render_model_card(mkey, s, request)
@@ -907,9 +1088,11 @@ async def update_component(mkey: str, ckey: str, request: Request):
                 new_val = raw == 'true'
             elif isinstance(orig_val, int):
                 new_val = int(float(raw))
+            elif isinstance(orig_val, str):
+                new_val = raw
             else:
                 new_val = float(raw)
-            comp.config[param]._val = new_val
+            comp.config[param].val = new_val
         except (ValueError, TypeError):
             pass
     par_dict = comp.par_info.data_dict
@@ -1061,14 +1244,14 @@ def _posterior_param_html(post) -> str:
     n_rows = len(fp[headers[0]])
 
     def cell(k, val):
-        if k == '1sigma CI':
+        if k in ('1sigma CI', '90% CI'):
             return f"<td class='param-name'><code>{val}</code></td>"
         return f"<td class='param-name'>{_fmt(k, val)}</td>"
 
     rows_html = ''.join(
         '<tr>' + ''.join(cell(k, fp[k][i]) for k in headers) + '</tr>' for i in range(n_rows)
     )
-    th_map = {'1sigma CI': '1σ CI', '1sigma Best': '1σ Best', 'par#': 'par#'}
+    th_map = {'1sigma CI': '1σ CI', '1sigma Best': '1σ Best', '90% CI': '90% CI', 'par#': 'par#'}
     header_html = ''.join(f'<th>{th_map.get(h, h)}</th>' for h in headers)
 
     return (
@@ -1101,19 +1284,26 @@ def _posterior_stat_ic_html(post) -> str:
             return str(v)
 
     si = post.stat_info.data_dict
+    stat_cols = list(si.keys())
+    n_stat_rows = len(si[stat_cols[0]]) if stat_cols else 0
+
+    def _stat_cell(col: str, val):
+        if col == 'Bins':
+            return f"<td class='param-name'>{_fmt_int(val)}</td>"
+        if col in ('Value', 'Weight'):
+            return f"<td class='param-name'>{_fmt(val)}</td>"
+        return f"<td class='param-name'>{val if val is not None else '—'}</td>"
+
+    stat_header = ''.join(f'<th>{col}</th>' for col in stat_cols)
     stat_rows = ''.join(
-        f"<tr><td class='param-name'>{d}</td><td class='param-name'>{m}</td>"
-        f"<td class='param-name'>{stat}</td><td class='param-name'>{_fmt(v)}</td><td class='param-name'>{_fmt_int(b)}</td></tr>"
-        for d, m, stat, v, b in zip(
-            si['Data'], si['Model'], si['Statistic'], si['Value'], si['Bins'], strict=False
-        )
+        '<tr>' + ''.join(_stat_cell(col, si[col][i]) for col in stat_cols) + '</tr>'
+        for i in range(n_stat_rows)
     )
     stat_html = (
         '<div>'
         "<div class='param-section-label' style='margin-bottom:.4rem'>Statistics</div>"
         "<table class='param-table'>"
-        '<thead><tr><th>Data</th><th>Model</th><th>Statistic</th>'
-        '<th>Value</th><th>Bins</th></tr></thead>'
+        f'<thead><tr>{stat_header}</tr></thead>'
         f'<tbody>{stat_rows}</tbody></table>'
         '</div>'
     )
@@ -1151,6 +1341,30 @@ def _render_infer_panel_str(s: dict) -> str:
     return templates.env.get_template('partials/infer_panel.html').render(s=s)
 
 
+def _active_run_pairs(s: dict) -> list[dict]:
+    """Return the pair list belonging to the currently selected history entry."""
+
+    ist = s.get('infer_state', {})
+    history = ist.get('history', [])
+    hidx = ist.get('history_idx', 0)
+    if history and 0 <= hidx < len(history):
+        entry_pairs = history[hidx].get('pairs')
+        if entry_pairs:
+            return entry_pairs
+    return ist.get('pairs', [])
+
+
+def _resolve_post_model(post, s: dict, mkey: str):
+    """Return the isolated model clone on ``post`` corresponding to ``mkey``."""
+
+    pairs = _active_run_pairs(s)
+    post_models = getattr(post, 'Model', None) or []
+    for i, pair in enumerate(pairs):
+        if pair.get('model') == mkey and i < len(post_models):
+            return post_models[i]
+    return s.get('model', {}).get(mkey)
+
+
 def _model_spectra_div(
     post,
     mkey: str,
@@ -1176,88 +1390,66 @@ def _model_spectra_div(
 
 
 def _corner_plot_div(post) -> str:
-    from bayspec.util.corner import corner_plotly
-    import numpy as np
-    import plotly.graph_objects as go
+    """Render a posterior corner plot via bayspec 0.5+ ``Plot.post_corner``."""
+
+    from bayspec.util.plot import Plot
+    import matplotlib.pyplot as plt
     import plotly.offline as pyo
 
     n = post.free_nparams
     if n == 0:
         return "<p class='alert alert-warning'>No free parameters for corner plot.</p>"
 
-    data = post.param_sample  # (n_samples, n_free)
-    weights = np.ones(data.shape[0]) / data.shape[0]
-    labels = post.clean_free_indexed_plabels  # no LaTeX
-
-    levels = (1.0 - np.exp(-0.5 * np.array([1, 2]) ** 2)).tolist()
-    fig = corner_plotly(
-        data,
-        bins=30,
-        weights=weights,
-        smooth1d=2,
-        smooth=2,
-        labels=labels,
-        levels=levels,
-    )
-
-    # median ± error markers on diagonal
-    median = post.par_median
-    error = post.par_error(median)
-    for i in range(n):
-        fig.add_trace(
-            go.Scatter(
-                x=[median[i]],
-                y=[0.01],
-                mode='markers',
-                showlegend=False,
-                error_x=dict(
-                    type='data',
-                    symmetric=False,
-                    array=[error[i][1]],
-                    arrayminus=[error[i][0]],
-                    color='#FF0092',
-                    thickness=1,
-                    width=0,
-                ),
-                marker=dict(symbol='circle', size=5, color='#FF0092'),
-            ),
-            row=i + 1,
-            col=i + 1,
-        )
-
-    # best-fit crosshairs on off-diagonal panels
-    truth = post.par_best
-    for yi in range(n):
-        for xi in range(yi):
-            fig.add_vline(truth[xi], line_width=1, line_color='#FF0092', row=yi + 1, col=xi + 1)  # type: ignore[arg-type]
-            fig.add_hline(truth[yi], line_width=1, line_color='#FF0092', row=yi + 1, col=xi + 1)  # type: ignore[arg-type]
-            fig.add_trace(
-                go.Scatter(
-                    x=[truth[xi]],
-                    y=[truth[yi]],
-                    mode='markers',
-                    showlegend=False,
-                    marker=dict(symbol='square', size=5, color='#FF0092'),
-                ),
-                row=yi + 1,
-                col=xi + 1,
+    with _MPL_LOCK:
+        figure = Plot.post_corner(post, ploter='plotly')
+        if figure.plotter != 'plotly':
+            plt.close(figure.fig)
+            return (
+                "<p class='alert alert-warning'>"
+                'Posterior is too degenerate to render a corner plot. '
+                'Check convergence or increase the sample size.</p>'
             )
 
+    fig = figure.fig
+    label_map = dict(
+        zip(post.free_indexed_plabels, post.clean_free_indexed_plabels, strict=False)
+    )
+
+    def _clean_text(text: str | None) -> str | None:
+        if not text:
+            return text
+        out = text
+        for raw, clean in label_map.items():
+            out = out.replace(raw, clean)
+        return out
+
+    for ax_name in fig.layout:
+        if ax_name.startswith('xaxis') or ax_name.startswith('yaxis'):
+            title_obj = getattr(fig.layout[ax_name], 'title', None)
+            title_text = getattr(title_obj, 'text', None)
+            if title_text:
+                fig.layout[ax_name].title.text = _clean_text(title_text)
+    for trace in fig.data:
+        if getattr(trace, 'name', None):
+            trace.name = _clean_text(trace.name)
+
+    size = max(420, 155 * n)
     fig.update_layout(
-        height=max(400, 150 * n),
-        width=max(400, 150 * n),
-        margin=dict(l=60, r=20, t=20, b=60),
+        height=size,
+        width=size,
+        margin=dict(l=65, r=20, t=20, b=65),
         showlegend=False,
         font=dict(family='Inter, system-ui, sans-serif', size=11, color='#0F172A'),
     )
     return pyo.plot(fig, output_type='div', include_plotlyjs=False)
 
 
-def _spectra_plot_div(post, style: str = 'CE') -> str:
+def _spectra_plot_div(post, style: str = 'CE', rebin: bool = True) -> str:
     from bayspec.util.plot import Plot
     import plotly.offline as pyo
 
-    figure = Plot.infer(post, style=style, ploter='plotly')
+    plot_style = style if style in ('CE', 'CC', 'NE', 'Fv', 'vFv') else 'CE'
+    figure = Plot.infer(post, style=plot_style, ploter='plotly', rebin=rebin)
     fig = figure.fig
     fig.update_layout(
         template='simple_white',
@@ -1641,55 +1833,118 @@ async def compare_runs_csv(request: Request):
 async def run_infer(
     request: Request,
     sampler: str = Form('emcee'),
-    nstep: int = Form(1000),
-    discard: int = Form(100),
-    nlive: int = Form(400),
+    nstep: int = Form(3000),
+    discard: int = Form(500),
+    nlive: int = Form(500),
+    neff: int = Form(3000),
+    dlogz: float = Form(0.5),
+    dynamic: str = Form('No'),
+    dynesty_sample: str = Form('auto'),
+    step_sampler: str = Form(''),
+    n_workers: int = Form(1),
+    random_seed: str = Form(''),
+    ncall: int = Form(10000),
     savepath: str = Form('output'),
     resume: str = Form('No'),
 ):
     _, s, _ = _session(request)
     ist = s['infer_state']
+
+    try:
+        seed = _parse_optional_int(random_seed)
+    except ValueError:
+        ist['error'] = f'Random seed must be an integer, got {random_seed!r}.'
+        return _render_infer_panel(s, request)
+
+    do_resume = resume == 'Yes'
+    do_dynamic = dynamic == 'Yes'
+    clean_sample = dynesty_sample if dynesty_sample in _DYNESTY_SAMPLE_CHOICES else 'auto'
+    clean_step = step_sampler if step_sampler in _ULTRANEST_STEP_CHOICES else ''
+    req_workers = max(1, int(n_workers))
+
     ist.update(
         {
             'sampler': sampler,
             'nstep': nstep,
             'discard': discard,
             'nlive': nlive,
+            'neff': neff,
+            'dlogz': dlogz,
+            'dynamic': do_dynamic,
+            'dynesty_sample': clean_sample,
+            'step_sampler': clean_step,
+            'n_workers': req_workers,
+            'random_seed': seed,
+            'ncall': ncall,
             'savepath': savepath,
             'result': None,
             'error': None,
-            'resume': resume == 'Yes',
+            'resume': do_resume,
         }
     )
 
-    do_resume = ist.get('resume', False)
+    if sampler not in _ALL_BACKENDS:
+        ist['error'] = f'Unsupported inference backend: {sampler!r}.'
+        return _render_infer_panel(s, request)
+
+    if not _AVAILABLE_BACKENDS.get(sampler, False):
+        install_hint = (
+            'Install MultiNest + PyMultiNest'
+            if sampler == 'multinest'
+            else 'Install optional samplers via `pip install "bayspec[samplers]>=0.5.0"`'
+        )
+        ist['error'] = f"Backend '{sampler}' is not available in this environment. {install_hint}."
+        return _render_infer_panel(s, request)
 
     pairs = ist.get('pairs', [])
     if not pairs:
         ist['error'] = 'No pairs — click Build inference first.'
         return _render_infer_panel(s, request)
 
-    # Validate all pairs and build BayesInfer before starting the thread
+    # Validate all pairs and build BayesInfer / MaxLikeFit before launching worker
     try:
         from bayspec.infer.infer import BayesInfer, MaxLikeFit
 
         infer_pairs = []
+        valid_pairs = []
         for p in pairs:
             dc = s['data'].get(p['data'])
             m = s['model'].get(p['model'])
             if dc is None or m is None:
                 continue
             infer_pairs.append((dc, m))
+            valid_pairs.append(dict(p))
 
-        is_bayesian = sampler in ('emcee', 'multinest')
-        if is_bayesian:
-            s['infer'] = BayesInfer(pairs=infer_pairs)
-        else:
-            s['infer'] = MaxLikeFit(pairs=infer_pairs)
+        if not infer_pairs:
+            ist['error'] = 'No valid pairs could be constructed.'
+            return _render_infer_panel(s, request)
+
+        is_bayesian = sampler in _BAYESIAN_SAMPLERS
+        infer_obj = BayesInfer(pairs=infer_pairs) if is_bayesian else MaxLikeFit(pairs=infer_pairs)
+        n_free = infer_obj.free_nparams
+        if n_free < 1:
+            ist['error'] = 'At least 1 free parameter is required to run inference.'
+            return _render_infer_panel(s, request)
+        if sampler == 'nautilus' and n_free < 2:
+            ist['error'] = (
+                f'nautilus requires at least 2 free parameters (current setup has {n_free}). '
+                'Use ultranest, dynesty, multinest, or emcee for 1-parameter fits.'
+            )
+            return _render_infer_panel(s, request)
+        if sampler == 'emcee' and discard >= nstep:
+            ist['error'] = f'emcee discard ({discard}) must be smaller than nstep ({nstep}).'
+            return _render_infer_panel(s, request)
+
+        s['infer'] = infer_obj
         Path(savepath).mkdir(parents=True, exist_ok=True)
     except Exception as exc:
         ist['error'] = str(exc)
         return _render_infer_panel(s, request)
+
+    has_custom = _has_custom_model_in_pairs(s, valid_pairs)
+    eff_workers = 1 if has_custom else req_workers
+    if has_custom:
+        ist['n_workers'] = 1
 
     # Create task and launch sampler in background thread
     task_id = str(uuid.uuid4())
@@ -1700,36 +1955,104 @@ async def run_infer(
         'error': None,
     }
 
-    pair_hash = tuple(sorted(f"{p['data']}↔{p['model']}" for p in pairs))
+    pair_hash = tuple(sorted(f"{p['data']}↔{p['model']}" for p in valid_pairs))
 
     def _worker():
         task = _tasks[task_id]
         t0 = time.time()
         try:
-            n = s['infer'].free_nparams
+            n = infer_obj.free_nparams
             task['messages'].append(f'Ready — {n} free parameter(s)')
+            if has_custom and req_workers > 1:
+                task['messages'].append(
+                    'Custom model detected — forcing n_workers=1 '
+                    '(spawn multiprocessing cannot pickle dynamic classes).'
+                )
+
             if is_bayesian:
-                bi = s['infer']
+                bi = infer_obj
                 if sampler == 'emcee':
                     task['messages'].append(
-                        f'emcee: nstep={nstep}, discard={discard}, resume={do_resume}'
+                        f'emcee: nstep={nstep}, discard={discard}, '
+                        f'n_workers={eff_workers}, resume={do_resume}'
                     )
                     post = bi.emcee(
                         nstep=nstep,
                         discard=discard,
+                        n_workers=eff_workers,
                         resume=do_resume,
+                        verbose=False,
                         savepath=savepath,
+                        random_seed=seed,
+                    )
+                elif sampler == 'ultranest':
+                    step_arg = clean_step or None
+                    task['messages'].append(
+                        f'ultranest: nlive={nlive}, dlogz={dlogz}, '
+                        f'step_sampler={step_arg}, n_workers={eff_workers}, resume={do_resume}'
+                    )
+                    post = bi.ultranest(
+                        nlive=nlive,
+                        dlogz=dlogz,
+                        step_sampler=step_arg,
+                        n_workers=eff_workers,
+                        resume=do_resume,
+                        verbose=False,
+                        savepath=savepath,
+                        random_seed=seed,
+                    )
+                elif sampler == 'dynesty':
+                    task['messages'].append(
+                        f'dynesty: nlive={nlive}, dynamic={do_dynamic}, sample={clean_sample}, '
+                        f'dlogz={dlogz}, n_workers={eff_workers}, resume={do_resume}'
+                    )
+                    post = bi.dynesty(
+                        nlive=nlive,
+                        dynamic=do_dynamic,
+                        sample=clean_sample,
+                        dlogz=dlogz,
+                        n_workers=eff_workers,
+                        resume=do_resume,
+                        verbose=False,
+                        savepath=savepath,
+                        random_seed=seed,
+                    )
+                elif sampler == 'nautilus':
+                    task['messages'].append(
+                        f'nautilus: nlive={nlive}, neff={neff}, '
+                        f'n_workers={eff_workers}, resume={do_resume}'
+                    )
+                    post = bi.nautilus(
+                        nlive=nlive,
+                        neff=neff,
+                        n_workers=eff_workers,
+                        resume=do_resume,
+                        verbose=False,
+                        savepath=savepath,
+                        random_seed=seed,
                     )
                 else:
                     task['messages'].append(f'multinest: nlive={nlive}, resume={do_resume}')
-                    post = bi.multinest(nlive=nlive, resume=do_resume, savepath=savepath)
+                    if _MULTINEST_LOCK.locked():
+                        task['messages'].append(
+                            'Waiting for another MultiNest run in this process to finish...'
+                        )
+                    with _MULTINEST_LOCK:
+                        post = bi.multinest(
+                            nlive=nlive,
+                            resume=do_resume,
+                            verbose=False,
+                            savepath=savepath,
+                            random_seed=seed,
+                        )
             else:
-                fit = s['infer']
-                task['messages'].append(f'Optimizer: {sampler}')
+                fit = infer_obj
                 if sampler == 'lmfit':
-                    post = fit.lmfit(savepath=savepath)
+                    task['messages'].append('Optimizer: lmfit')
+                    post = fit.lmfit(verbose=False, savepath=savepath)
                 else:
-                    post = fit.iminuit(savepath=savepath)
+                    task['messages'].append(f'Optimizer: iminuit (ncall={ncall})')
+                    post = fit.iminuit(ncall=ncall, verbose=False, savepath=savepath)
 
             result_html = _posterior_param_html(post)
             stat_ic_html = _posterior_stat_ic_html(post)
@@ -1742,16 +2065,20 @@ async def run_infer(
 
             # Push into run history (newest first, capped at 3 entries).
             history = ist.setdefault('history', [])
-            history.insert(0, {
-                'sampler': sampler,
-                'when': time.strftime('%H:%M:%S', time.localtime(t0)),
-                'elapsed': elapsed,
-                'posterior': post,
-                'savepath': savepath,
-                'pair_hash': list(pair_hash),
-                'result_html': result_html,
-                'stat_ic_html': stat_ic_html,
-            })
+            history.insert(
+                0,
+                {
+                    'sampler': sampler,
+                    'when': time.strftime('%H:%M:%S', time.localtime(t0)),
+                    'elapsed': elapsed,
+                    'posterior': post,
+                    'savepath': savepath,
+                    'pair_hash': list(pair_hash),
+                    'pairs': valid_pairs,
+                    'result_html': result_html,
+                    'stat_ic_html': stat_ic_html,
+                },
+            )
             del history[3:]
             ist['history_idx'] = 0
 
@@ -1847,15 +2174,113 @@ async def infer_corner_plot(request: Request):
 
 
 @app.get('/infer/plots/spectra', response_class=HTMLResponse)
-async def infer_spectra_plot(request: Request, style: str = 'CE'):
+async def infer_spectra_plot(request: Request, style: str = 'CE', rebin: str = 'true'):
     _, s, _ = _session(request)
     post = s['infer_state'].get('posterior')
     if post is None:
         return HTMLResponse("<p class='alert alert-warning'>No posterior available.</p>")
     try:
-        return HTMLResponse(_spectra_plot_div(post, style=style))
+        do_rebin = str(rebin).lower() not in ('0', 'false', 'no', 'off')
+        return HTMLResponse(_spectra_plot_div(post, style=style, rebin=do_rebin))
     except Exception as exc:
         return HTMLResponse(f"<p class='alert alert-danger'>Spectra plot error: {exc}</p>")
+
+
+@app.post('/infer/flux', response_class=HTMLResponse)
+async def infer_flux(
+    request: Request,
+    mkey: str = Form(''),
+    emin: float = Form(10.0),
+    emax: float = Form(1000.0),
+    negrid: int = Form(1000),
+    time: str = Form(''),
+):
+    """Compute integrated energy and photon flux from the active posterior."""
+
+    _, s, _ = _session(request)
+    post = s['infer_state'].get('posterior')
+    if post is None:
+        return HTMLResponse("<p class='alert alert-warning'>No posterior available.</p>")
+
+    model = _resolve_post_model(post, s, mkey)
+    if model is None:
+        return HTMLResponse(
+            f"<p class='alert alert-warning'>Model {mkey!r} not found on this run.</p>"
+        )
+    if getattr(model, 'type', None) != 'add':
+        return HTMLResponse(
+            f"<p class='alert alert-warning'>Flux requires an additive model, "
+            f"got type {getattr(model, 'type', None)!r}.</p>"
+        )
+    if not (emin > 0 and emax > emin):
+        return HTMLResponse(
+            "<p class='alert alert-danger'>Energy bounds must satisfy 0 &lt; emin &lt; emax.</p>"
+        )
+    if negrid < 2:
+        return HTMLResponse(
+            "<p class='alert alert-danger'>Energy grid size (negrid) must be at least 2.</p>"
+        )
+
+    try:
+        parsed_time = _parse_time_input(time)
+        use_truth = (
+            getattr(post, 'analyzer_type', '') == 'bootstrap'
+            and hasattr(post, 'par_truth')
+            and None not in post.par_truth
+        )
+        erg_point = (
+            model.truth_ergflux(emin, emax, negrid, time=parsed_time)
+            if use_truth
+            else model.best_ergflux(emin, emax, negrid, time=parsed_time)
+        )
+        pht_point = (
+            model.truth_phtflux(emin, emax, negrid, time=parsed_time)
+            if use_truth
+            else model.best_phtflux(emin, emax, negrid, time=parsed_time)
+        )
+        erg_s = model.ergflux_sample(emin, emax, negrid, time=parsed_time)
+        pht_s = model.phtflux_sample(emin, emax, negrid, time=parsed_time)
+    except Exception as exc:
+        return HTMLResponse(f"<p class='alert alert-danger'>Flux error: {exc}</p>")
+
+    def _sci(val) -> str:
+        try:
+            return f'{float(val):.3e}'
+        except (TypeError, ValueError):
+            return '—'
+
+    def _ci(arr) -> str:
+        return f'[{_sci(arr[0])}, {_sci(arr[1])}]'
+
+    point_label = 'MLE (Truth)' if use_truth else 'Best-fit'
+    time_note = f' · T = {parsed_time}' if parsed_time is not None else ''
+    return HTMLResponse(
+        "<div class='flux-result'>"
+        f"<div class='param-section-label' style='margin-bottom:.4rem'>"
+        f'Integrated Flux ({mkey}, {emin:g}–{emax:g} keV{time_note})</div>'
+        "<table class='param-table'>"
+        f'<thead><tr><th>Quantity</th><th>Unit</th><th>{point_label}</th>'
+        '<th>Median</th><th>1σ CI</th><th>90% CI</th></tr></thead>'
+        '<tbody>'
+        '<tr>'
+        "<td class='param-name'><strong>Energy flux</strong></td>"
+        "<td class='param-name'>erg cm⁻² s⁻¹</td>"
+        f"<td class='param-name'>{_sci(erg_point)}</td>"
+        f"<td class='param-name'>{_sci(erg_s['median'])}</td>"
+        f"<td class='param-name'><code>{_ci(erg_s['Isigma'])}</code></td>"
+        f"<td class='param-name'><code>{_ci(erg_s['90%'])}</code></td>"
+        '</tr>'
+        '<tr>'
+        "<td class='param-name'><strong>Photon flux</strong></td>"
+        "<td class='param-name'>photons cm⁻² s⁻¹</td>"
+        f"<td class='param-name'>{_sci(pht_point)}</td>"
+        f"<td class='param-name'>{_sci(pht_s['median'])}</td>"
+        f"<td class='param-name'><code>{_ci(pht_s['Isigma'])}</code></td>"
+        f"<td class='param-name'><code>{_ci(pht_s['90%'])}</code></td>"
+        '</tr>'
+        '</tbody></table>'
+        '</div>'
+    )
 
 
 @app.get('/infer/samples.csv')
@@ -1913,6 +2338,10 @@ async def infer_download(request: Request):
         except Exception:
             errors.append(f'[FAILED] {label}\n{traceback.format_exc()}\n')
 
+    def _save_locked_mpl(fn):
+        with _MPL_LOCK:
+            fn()
+
     try:
         from bayspec.util.plot import Plot
 
@@ -1925,19 +2354,33 @@ async def infer_download(request: Request):
             ('Fv', 'flxspec'),
             ('vFv', 'ergspec'),
         ]:
-            for ploter in ('plotly', 'matplotlib'):
-                _try_save(
-                    f'Plot.infer style={style} ploter={ploter}',
-                    lambda s=style, p=ploter, f=fname: Plot.infer(post, style=s, ploter=p).save(
-                        f'{savepath}/{f}'
-                    ),
-                )
-
-        for ploter in ('plotly', 'cornerpy'):
+            # Plotly writes .html + .json in bayspec 0.5+ (no kaleido PDF export).
             _try_save(
-                f'Plot.post_corner ploter={ploter}',
-                lambda p=ploter: Plot.post_corner(post, ploter=p).save(f'{savepath}/corner'),
+                f'Plot.infer style={style} ploter=plotly',
+                lambda s=style, f=fname: Plot.infer(post, style=s, ploter='plotly').save(
+                    f'{savepath}/{f}'
+                ),
             )
+            # Guard matplotlib global rcParams with a process-level lock.
+            _try_save(
+                f'Plot.infer style={style} ploter=matplotlib',
+                lambda s=style, f=fname: _save_locked_mpl(
+                    lambda: Plot.infer(post, style=s, ploter='matplotlib').save(f'{savepath}/{f}')
+                ),
+            )
+
+        _try_save(
+            'Plot.post_corner ploter=plotly',
+            lambda: _save_locked_mpl(
+                lambda: Plot.post_corner(post, ploter='plotly').save(f'{savepath}/corner')
+            ),
+        )
+        _try_save(
+            'Plot.post_corner ploter=cornerpy',
+            lambda: _save_locked_mpl(
+                lambda: Plot.post_corner(post, ploter='cornerpy').save(f'{savepath}/corner')
+            ),
+        )
 
         # Write error log into savepath
         if errors:
@@ -1999,16 +2442,19 @@ async def infer_model_plot(
             return t in ('mul', 'math')
         return True
 
-    # Build keep list: '*' → composed model; named keys → individual components.
-    # Never auto-expand '*' to all keys — that caused duplicates for single-component models.
+    # Build keep list: '*' -> isolated composed model on post; named keys -> cloned or live components.
+    post_model = _resolve_post_model(post, s, mkey)
+    post_mdicts = getattr(post_model, 'mdicts', {}) if post_model is not None else {}
     keep = []
-    if '*' in selected:
-        composed_model = s['model'].get(mkey)
-        if composed_model and _style_ok(composed_model):
-            keep.append(composed_model)
+    if '*' in selected and post_model is not None and _style_ok(post_model):
+        keep.append(post_model)
     for c in selected:
-        if c != '*' and c in all_comps and _style_ok(all_comps[c]):
-            keep.append(all_comps[c])
+        if c != '*' and c in all_comps:
+            live_comp = all_comps[c]
+            cloned = post_mdicts.get(getattr(live_comp, 'expr', c))
+            target_comp = cloned if cloned is not None else live_comp
+            if _style_ok(target_comp):
+                keep.append(target_comp)
     if not keep:
         return HTMLResponse(
             f"<p class='alert alert-warning'>No components compatible with style '{style}'. "
@@ -2031,8 +2477,7 @@ async def infer_model_plot(
 # ── Editor helpers ─────────────────────────────────────────────────────────────
 
 
-def _render_editor_panel(request: Request):
-    _, s, _ = _session(request)
+def _render_editor_panel(s: dict, request: Request):
     return templates.TemplateResponse(
         request=request,
         name='partials/editor_panel.html',
@@ -2045,8 +2490,14 @@ def _render_editor_panel(request: Request):
 
 @app.post('/model/user-library/register', response_class=HTMLResponse)
 async def register_model(request: Request, code: str = Form(...)):
-    _, s, _ = _session(request)
+    sid, s, is_new = _session(request)
     est = s['editor_state']
+
+    def _finish():
+        resp = _render_editor_panel(s, request)
+        if is_new:
+            resp.set_cookie(SESSION_COOKIE, sid, httponly=True, samesite='lax')
+        return resp
 
     from bayspec.model.model import Model
 
@@ -2055,10 +2506,10 @@ async def register_model(request: Request, code: str = Form(...)):
         exec(compile(code, '<user-model>', 'exec'), namespace)
     except SyntaxError as exc:
         est.update({'status': f'Syntax error: {exc}', 'status_type': 'danger'})
-        return _render_editor_panel(request)
+        return _finish()
     except Exception as exc:
         est.update({'status': f'Runtime error: {exc}', 'status_type': 'danger'})
-        return _render_editor_panel(request)
+        return _finish()
 
     new_classes = {
         name: cls
@@ -2069,7 +2520,7 @@ async def register_model(request: Request, code: str = Form(...)):
     }
     if not new_classes:
         est.update({'status': 'No Model subclass found in the code.', 'status_type': 'warning'})
-        return _render_editor_panel(request)
+        return _finish()
 
     _local_models.update(new_classes)
     templates.env.globals['local_model_names'] = list(_local_models.keys())
@@ -2077,7 +2528,7 @@ async def register_model(request: Request, code: str = Form(...)):
 
     names = ', '.join(new_classes.keys())
     est.update({'status': f'Registered: {names}', 'status_type': 'success'})
-    return _render_editor_panel(request)
+    return _finish()
 
 
 # ---------- Session config export / import -----------------------------

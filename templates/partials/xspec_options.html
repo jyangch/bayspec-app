@@ -1,4 +1,4 @@
-<div class="xspec-extra-row">
+<div class="xspec-extra-row" title="XSPEC global tables and cosmology (xspec-models-cxc starts with H0=0 unless set)">
   <label class="caption" style="margin:0">abund</label>
   <select name="xspec_abund" class="param-select" style="width:auto">
     {% for opt in abund_choices %}
@@ -11,4 +11,10 @@
       <option value="{{ opt }}" {% if opt == 'vern' %}selected{% endif %}>{{ opt }}</option>
     {% endfor %}
   </select>
+  <label class="caption" style="margin:0">H₀</label>
+  <input type="number" name="xspec_h0" step="any" placeholder="70" class="param-input" style="width:58px" />
+  <label class="caption" style="margin:0">q₀</label>
+  <input type="number" name="xspec_q0" step="any" placeholder="0" class="param-input" style="width:52px" />
+  <label class="caption" style="margin:0">Λ₀</label>
+  <input type="number" name="xspec_lambda0" step="any" placeholder="0.73" class="param-input" style="width:58px" />
 </div>

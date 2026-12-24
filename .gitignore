@@ -63,5 +63,6 @@ output/
 
 # Playwright test artifacts and cache
 .playwright-mcp/
+.pytest_cache/
 .ruff_cache/
 .sisyphus/

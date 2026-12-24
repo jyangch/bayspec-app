@@ -305,11 +305,24 @@
   </details>
 
   <!-- ── Run ── -->
-  {% set cur_sampler = ist.get('sampler', 'emcee') %}
+  {% set n_free = fd["par#"] | length %}
+  {% set has_custom = has_custom_model_in_pairs(s) %}
+  {% set raw_sampler = ist.get('sampler', 'emcee') %}
+  {% set nautilus_ok = available_backends.get('nautilus', false) and n_free >= 2 %}
+  {% if raw_sampler == 'nautilus' and not nautilus_ok %}
+    {% set cur_sampler = 'emcee' %}
+  {% elif not available_backends.get(raw_sampler, false) %}
+    {% set cur_sampler = 'emcee' %}
+  {% else %}
+    {% set cur_sampler = raw_sampler %}
+  {% endif %}
+  {% set is_nlive_sampler = cur_sampler in ('ultranest', 'dynesty', 'nautilus', 'multinest') %}
+  {% set is_worker_sampler = cur_sampler in ('emcee', 'ultranest', 'dynesty', 'nautilus') %}
+  {% set is_bayes_sampler = cur_sampler in ('emcee', 'ultranest', 'dynesty', 'nautilus', 'multinest') %}
   <div class="card infer-section">
     <div class="section-head">
       <h3>Run inference</h3>
-      <span class="section-hint">select a sampler or optimizer and configure its hyperparameters</span>
+      <span class="section-hint">select a sampler or optimizer and configure its hyperparameters (bayspec v{{ bayspec_version }})</span>
     </div>
     <form hx-post="/infer/run"
           hx-target="#infer-panel"
@@ -317,45 +330,111 @@
           hx-indicator="#run-spinner">
 
       <div class="sampler-grid">
-        <label class="sampler-card {% if cur_sampler == 'emcee' %}is-selected{% endif %}">
+        <label class="sampler-card {% if cur_sampler == 'emcee' %}is-selected{% endif %} {% if not available_backends.get('emcee', false) %}is-disabled{% endif %}">
           <input type="radio" name="sampler" value="emcee"
                  {% if cur_sampler == 'emcee' %}checked{% endif %}
+                 {% if not available_backends.get('emcee', false) %}disabled{% endif %}
                  onchange="updateSampler(this)" />
           <div class="sampler-card-head">
             <span class="sampler-name">emcee</span>
             <span class="sampler-tag is-mcmc">MCMC</span>
           </div>
-          <div class="sampler-desc">Affine-invariant ensemble sampler. Good default for Bayesian inference.</div>
+          <div class="sampler-desc">Affine-invariant ensemble MCMC. Good default for quick posterior exploration.</div>
+          {% if not available_backends.get('emcee', false) %}
+            <div class="sampler-unavail">Not installed</div>
+          {% endif %}
         </label>
-        <label class="sampler-card {% if cur_sampler == 'multinest' %}is-selected{% endif %}">
+
+        <label class="sampler-card {% if cur_sampler == 'ultranest' %}is-selected{% endif %} {% if not available_backends.get('ultranest', false) %}is-disabled{% endif %}">
+          <input type="radio" name="sampler" value="ultranest"
+                 {% if cur_sampler == 'ultranest' %}checked{% endif %}
+                 {% if not available_backends.get('ultranest', false) %}disabled{% endif %}
+                 onchange="updateSampler(this)" />
+          <div class="sampler-card-head">
+            <span class="sampler-name">ultranest</span>
+            <span class="sampler-tag is-nested">nested</span>
+          </div>
+          <div class="sampler-desc">Reactive nested sampling with robust evidence and convergence checks.</div>
+          {% if not available_backends.get('ultranest', false) %}
+            <div class="sampler-unavail">Install bayspec[samplers]</div>
+          {% endif %}
+        </label>
+
+        <label class="sampler-card {% if cur_sampler == 'dynesty' %}is-selected{% endif %} {% if not available_backends.get('dynesty', false) %}is-disabled{% endif %}">
+          <input type="radio" name="sampler" value="dynesty"
+                 {% if cur_sampler == 'dynesty' %}checked{% endif %}
+                 {% if not available_backends.get('dynesty', false) %}disabled{% endif %}
+                 onchange="updateSampler(this)" />
+          <div class="sampler-card-head">
+            <span class="sampler-name">dynesty</span>
+            <span class="sampler-tag is-nested">nested</span>
+          </div>
+          <div class="sampler-desc">Pure-Python static or dynamic nested sampling with configurable proposals.</div>
+          {% if not available_backends.get('dynesty', false) %}
+            <div class="sampler-unavail">Install bayspec[samplers]</div>
+          {% endif %}
+        </label>
+
+        <label class="sampler-card {% if cur_sampler == 'nautilus' %}is-selected{% endif %} {% if not nautilus_ok %}is-disabled{% endif %}">
+          <input type="radio" name="sampler" value="nautilus"
+                 {% if cur_sampler == 'nautilus' %}checked{% endif %}
+                 {% if not nautilus_ok %}disabled{% endif %}
+                 onchange="updateSampler(this)" />
+          <div class="sampler-card-head">
+            <span class="sampler-name">nautilus</span>
+            <span class="sampler-tag is-nested">nested</span>
+          </div>
+          <div class="sampler-desc">Neural-network importance nested sampling. Excels on curved or expensive models.</div>
+          {% if not available_backends.get('nautilus', false) %}
+            <div class="sampler-unavail">Install bayspec[samplers]</div>
+          {% elif n_free < 2 %}
+            <div class="sampler-unavail">Requires ≥ 2 free parameters</div>
+          {% endif %}
+        </label>
+
+        <label class="sampler-card {% if cur_sampler == 'multinest' %}is-selected{% endif %} {% if not available_backends.get('multinest', false) %}is-disabled{% endif %}">
           <input type="radio" name="sampler" value="multinest"
                  {% if cur_sampler == 'multinest' %}checked{% endif %}
+                 {% if not available_backends.get('multinest', false) %}disabled{% endif %}
                  onchange="updateSampler(this)" />
           <div class="sampler-card-head">
             <span class="sampler-name">multinest</span>
             <span class="sampler-tag is-nested">nested</span>
           </div>
-          <div class="sampler-desc">Nested sampling. Provides Bayesian evidence estimation.</div>
+          <div class="sampler-desc">Compiled MultiNest ellipsoidal nested sampling with Bayesian evidence.</div>
+          {% if not available_backends.get('multinest', false) %}
+            <div class="sampler-unavail">Requires compiled MultiNest</div>
+          {% endif %}
         </label>
-        <label class="sampler-card {% if cur_sampler == 'lmfit' %}is-selected{% endif %}">
+
+        <label class="sampler-card {% if cur_sampler == 'lmfit' %}is-selected{% endif %} {% if not available_backends.get('lmfit', false) %}is-disabled{% endif %}">
           <input type="radio" name="sampler" value="lmfit"
                  {% if cur_sampler == 'lmfit' %}checked{% endif %}
+                 {% if not available_backends.get('lmfit', false) %}disabled{% endif %}
                  onchange="updateSampler(this)" />
           <div class="sampler-card-head">
             <span class="sampler-name">lmfit</span>
             <span class="sampler-tag is-opt">optimizer</span>
           </div>
-          <div class="sampler-desc">Levenberg–Marquardt maximum-likelihood minimization.</div>
+          <div class="sampler-desc">Levenberg–Marquardt maximum-likelihood fit with bootstrap uncertainties.</div>
+          {% if not available_backends.get('lmfit', false) %}
+            <div class="sampler-unavail">Not installed</div>
+          {% endif %}
         </label>
-        <label class="sampler-card {% if cur_sampler == 'iminuit' %}is-selected{% endif %}">
+
+        <label class="sampler-card {% if cur_sampler == 'iminuit' %}is-selected{% endif %} {% if not available_backends.get('iminuit', false) %}is-disabled{% endif %}">
           <input type="radio" name="sampler" value="iminuit"
                  {% if cur_sampler == 'iminuit' %}checked{% endif %}
+                 {% if not available_backends.get('iminuit', false) %}disabled{% endif %}
                  onchange="updateSampler(this)" />
           <div class="sampler-card-head">
             <span class="sampler-name">iminuit</span>
             <span class="sampler-tag is-opt">optimizer</span>
           </div>
-          <div class="sampler-desc">MINUIT-based maximum-likelihood fit with gradient descent.</div>
+          <div class="sampler-desc">MINUIT Migrad + Hesse + Minos fit with bootstrap uncertainties.</div>
+          {% if not available_backends.get('iminuit', false) %}
+            <div class="sampler-unavail">Not installed</div>
+          {% endif %}
         </label>
       </div>
 
@@ -363,25 +442,88 @@
         <div class="form-group fg-emcee"
              {% if cur_sampler != 'emcee' %}style="display:none"{% endif %}>
           <label>nstep <span class="caption">(MCMC steps)</span></label>
-          <input type="number" name="nstep" value="{{ ist.get('nstep', 1000) }}" min="100" step="100" />
+          <input type="number" name="nstep" value="{{ ist.get('nstep', 3000) }}" min="100" step="100" />
         </div>
         <div class="form-group fg-emcee"
              {% if cur_sampler != 'emcee' %}style="display:none"{% endif %}>
           <label>discard <span class="caption">(burn-in steps)</span></label>
-          <input type="number" name="discard" value="{{ ist.get('discard', 100) }}" min="0" step="100" />
+          <input type="number" name="discard" value="{{ ist.get('discard', 500) }}" min="0" step="100" />
         </div>
-        <div class="form-group fg-multinest"
-             {% if cur_sampler != 'multinest' %}style="display:none"{% endif %}>
+
+        <div class="form-group fg-nlive"
+             {% if not is_nlive_sampler %}style="display:none"{% endif %}>
           <label>nlive <span class="caption">(live points)</span></label>
-          <input type="number" name="nlive" value="{{ ist.get('nlive', 400) }}" min="50" step="50" />
+          <input id="inp-nlive" type="number" name="nlive" value="{{ ist.get('nlive', 500) }}" min="50" step="50"
+                 oninput="this.dataset.userEdited='true'" />
+        </div>
+        <div class="form-group fg-nautilus"
+             {% if cur_sampler != 'nautilus' %}style="display:none"{% endif %}>
+          <label>neff <span class="caption">(effective sample size)</span></label>
+          <input type="number" name="neff" value="{{ ist.get('neff', 3000) }}" min="100" step="500" />
+        </div>
+        <div class="form-group fg-dlogz"
+             {% if cur_sampler not in ('ultranest', 'dynesty') %}style="display:none"{% endif %}>
+          <label>dlogz <span class="caption">(evidence tolerance)</span></label>
+          <input type="number" name="dlogz" value="{{ ist.get('dlogz', 0.5) }}" min="0.01" step="0.1" />
+        </div>
+        <div class="form-group fg-ultranest"
+             {% if cur_sampler != 'ultranest' %}style="display:none"{% endif %}>
+          <label>step_sampler <span class="caption">(proposal method)</span></label>
+          <select name="step_sampler">
+            <option value="" {% if not ist.get('step_sampler') %}selected{% endif %}>default (MLFriends)</option>
+            <option value="slice" {% if ist.get('step_sampler') == 'slice' %}selected{% endif %}>slice (for curved / high-D)</option>
+          </select>
+        </div>
+        <div class="form-group fg-dynesty"
+             {% if cur_sampler != 'dynesty' %}style="display:none"{% endif %}>
+          <label>dynamic <span class="caption">(dynamic live allocation)</span></label>
+          <select name="dynamic">
+            <option value="No" {% if not ist.get('dynamic') %}selected{% endif %}>No (static)</option>
+            <option value="Yes" {% if ist.get('dynamic') %}selected{% endif %}>Yes (dynamic)</option>
+          </select>
+        </div>
+        <div class="form-group fg-dynesty"
+             {% if cur_sampler != 'dynesty' %}style="display:none"{% endif %}>
+          <label>sample <span class="caption">(dynesty proposal)</span></label>
+          <select name="dynesty_sample">
+            {% for opt in dynesty_sample_choices %}
+              <option value="{{ opt }}" {% if ist.get('dynesty_sample', 'auto') == opt %}selected{% endif %}>{{ opt }}</option>
+            {% endfor %}
+          </select>
+        </div>
+
+        <div class="form-group fg-workers"
+             {% if not is_worker_sampler %}style="display:none"{% endif %}>
+          <label>n_workers <span class="caption">(CPU cores, max {{ cpu_count }})</span></label>
+          <input type="number" name="n_workers"
+                 value="{{ 1 if has_custom else ist.get('n_workers', 1) }}"
+                 min="1" max="{{ 1 if has_custom else cpu_count }}" step="1"
+                 {% if has_custom %}readonly{% endif %} />
+          {% if has_custom %}
+            <p class="field-hint">Locked to 1: custom editor models cannot be pickled for spawn workers.</p>
+          {% endif %}
+        </div>
+
+        <div class="form-group fg-bayes"
+             {% if not is_bayes_sampler %}style="display:none"{% endif %}>
+          <label>random_seed <span class="caption">(optional int)</span></label>
+          <input type="number" name="random_seed"
+                 value="{{ ist.get('random_seed') if ist.get('random_seed') is not none else '' }}"
+                 step="1" placeholder="optional" />
         </div>
         <div class="form-group fg-bayes"
-             {% if cur_sampler not in ('emcee', 'multinest') %}style="display:none"{% endif %}>
+             {% if not is_bayes_sampler %}style="display:none"{% endif %}>
           <label>resume <span class="caption">(continue from checkpoint)</span></label>
           <select name="resume">
             <option value="No" {% if not ist.get('resume') %}selected{% endif %}>No</option>
             <option value="Yes" {% if ist.get('resume') %}selected{% endif %}>Yes</option>
           </select>
+        </div>
+
+        <div class="form-group fg-iminuit"
+             {% if cur_sampler != 'iminuit' %}style="display:none"{% endif %}>
+          <label>ncall <span class="caption">(Migrad call budget)</span></label>
+          <input type="number" name="ncall" value="{{ ist.get('ncall', 10000) }}" min="100" step="1000" />
         </div>
 
         <div class="form-group" style="grid-column: 1 / -1">
@@ -472,6 +614,8 @@
         </button>
         <button type="button" class="ptab" data-tab="model"
                 onclick="showPTab('model', this)">Model</button>
+        <button type="button" class="ptab" data-tab="flux"
+                onclick="showPTab('flux', this)">Flux</button>
         {% if (ist.get('history') | length) > 1 %}
         <button type="button" class="ptab" data-tab="compare"
                 onclick="showPTab('compare', this)">
@@ -502,14 +646,22 @@
         <div class="plot-controls-row" style="margin-bottom:.6rem">
           <label class="caption">Style</label>
           <select id="spectra-style" class="param-select" style="width:auto">
-            <option value="CE" selected>CE (counts spectrum)</option>
+            <option value="CE" selected>CE (counts/s/keV)</option>
+            <option value="CC">CC (counts/s/ch)</option>
             <option value="NE">NE (photon spectrum)</option>
             <option value="Fv">Fv (energy flux)</option>
             <option value="vFv">vFv (νFν)</option>
           </select>
+          <label class="caption" style="display:inline-flex;align-items:center;gap:.3rem;cursor:pointer">
+            <input id="spectra-rebin" type="checkbox" checked />
+            Rebin
+          </label>
           <button class="btn btn-sm"
                   hx-get="/infer/plots/spectra"
-                  hx-vals='js:{style: document.getElementById("spectra-style").value}'
+                  hx-vals='js:{
+                    style: document.getElementById("spectra-style").value,
+                    rebin: document.getElementById("spectra-rebin").checked ? "true" : "false"
+                  }'
                   hx-target="#spectra-plot-container"
                   hx-swap="innerHTML"
                   hx-indicator="#spinner-spectra-btn">
@@ -523,8 +675,9 @@
         </div>
       </div>
 
+      {% set active_pairs = active_entry.pairs if (active_entry and active_entry.get('pairs')) else ist.get("pairs", []) %}
       <div id="ptab-model" class="ptab-panel">
-        {% for pair in ist.get("pairs", []) %}
+        {% for pair in active_pairs %}
           {% set comps = s.model_component.get(pair.model, {}) %}
           {% if comps %}
             <div class="post-model-section">
@@ -602,6 +755,46 @@
         {% endfor %}
       </div>
 
+      <div id="ptab-flux" class="ptab-panel">
+        <form class="flux-form"
+              hx-post="/infer/flux"
+              hx-target="#flux-result-container"
+              hx-swap="innerHTML"
+              hx-indicator="#spinner-flux">
+          <div class="form-group">
+            <label>Model</label>
+            <select name="mkey" class="param-select" style="width:auto;min-width:120px">
+              {% for pair in active_pairs %}
+                <option value="{{ pair.model }}">{{ pair.model }}</option>
+              {% endfor %}
+            </select>
+          </div>
+          <div class="form-group">
+            <label>E<sub>min</sub> <span class="caption">(keV)</span></label>
+            <input type="number" name="emin" value="10" step="any" min="0.0001" class="param-input" style="width:92px" required />
+          </div>
+          <div class="form-group">
+            <label>E<sub>max</sub> <span class="caption">(keV)</span></label>
+            <input type="number" name="emax" value="1000" step="any" min="0.0001" class="param-input" style="width:96px" required />
+          </div>
+          <div class="form-group">
+            <label>negrid</label>
+            <input type="number" name="negrid" value="1000" min="2" step="100" class="param-input" style="width:84px" required />
+          </div>
+          <div class="form-group">
+            <label>T <span class="caption">(s, optional)</span></label>
+            <input type="text" name="time" placeholder="scalar or t1, t2" class="param-input" style="width:130px" />
+          </div>
+          <button type="submit" class="btn btn-sm btn-primary">
+            Compute flux
+            <span id="spinner-flux" class="htmx-indicator"><span class="spinner"></span></span>
+          </button>
+        </form>
+        <div id="flux-result-container">
+          <div class="ptab-empty">Pick an energy band and click <strong>Compute flux</strong> to calculate energy and photon flux with posterior credible intervals.</div>
+        </div>
+      </div>
+
       {% if (ist.get('history') | length) > 1 %}
       <div id="ptab-compare" class="ptab-panel" data-url="/infer/compare">
         <div class="ptab-empty">Click <strong>Compare</strong> to render.</div>
@@ -616,21 +809,55 @@
 </div>
 
 <script>
+const _SAMPLER_DEFAULT_NLIVE = {
+  ultranest: 400,
+  dynesty: 500,
+  nautilus: 1000,
+  multinest: 500,
+};
+
 function updateSampler(radioElem) {
   const val = radioElem.value;
   document.querySelectorAll('.sampler-card').forEach(card => {
     const input = card.querySelector('input[type=radio]');
     card.classList.toggle('is-selected', input && input.value === val);
   });
+  const isNlive = ['ultranest', 'dynesty', 'nautilus', 'multinest'].includes(val);
+  const isWorkers = ['emcee', 'ultranest', 'dynesty', 'nautilus'].includes(val);
+  const isBayes = ['emcee', 'ultranest', 'dynesty', 'nautilus', 'multinest'].includes(val);
+
   document.querySelectorAll('.fg-emcee').forEach(el => {
     el.style.display = (val === 'emcee') ? '' : 'none';
   });
-  document.querySelectorAll('.fg-multinest').forEach(el => {
-    el.style.display = (val === 'multinest') ? '' : 'none';
+  document.querySelectorAll('.fg-nlive').forEach(el => {
+    el.style.display = isNlive ? '' : 'none';
+  });
+  document.querySelectorAll('.fg-nautilus').forEach(el => {
+    el.style.display = (val === 'nautilus') ? '' : 'none';
+  });
+  document.querySelectorAll('.fg-dlogz').forEach(el => {
+    el.style.display = (val === 'ultranest' || val === 'dynesty') ? '' : 'none';
+  });
+  document.querySelectorAll('.fg-ultranest').forEach(el => {
+    el.style.display = (val === 'ultranest') ? '' : 'none';
+  });
+  document.querySelectorAll('.fg-dynesty').forEach(el => {
+    el.style.display = (val === 'dynesty') ? '' : 'none';
+  });
+  document.querySelectorAll('.fg-workers').forEach(el => {
+    el.style.display = isWorkers ? '' : 'none';
   });
   document.querySelectorAll('.fg-bayes').forEach(el => {
-    el.style.display = (val === 'emcee' || val === 'multinest') ? '' : 'none';
+    el.style.display = isBayes ? '' : 'none';
   });
+  document.querySelectorAll('.fg-iminuit').forEach(el => {
+    el.style.display = (val === 'iminuit') ? '' : 'none';
+  });
+
+  const nliveInp = document.getElementById('inp-nlive');
+  if (nliveInp && isNlive && nliveInp.dataset.userEdited !== 'true' && _SAMPLER_DEFAULT_NLIVE[val]) {
+    nliveInp.value = _SAMPLER_DEFAULT_NLIVE[val];
+  }
 }
 
 function adjustNlink(delta) {
@@ -682,11 +909,6 @@ function submitLinkForm(action) {
   const sel = document.getElementById('link-pids-select');
   if (!sel) return;
   const pids = Array.from(sel.selectedOptions).map(o => o.value);
-  if (action === 'apply' && pids.length < 2) {
-    htmx.ajax('POST', '/infer/link_error', {target: '#infer-panel', swap: 'outerHTML',
-      values: {error: 'Select 2 or more parameters to link.'}});
-    return;
-  }
   const url = action === 'apply' ? '/infer/link' : '/infer/unlink_all';
   const values = {};
   if (action === 'apply') pids.forEach((p, i) => { values['pid_' + i] = p; });

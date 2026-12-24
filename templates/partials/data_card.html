@@ -73,6 +73,9 @@
           </button>
         </summary>
         <div class="expander-body">
+          {% if ust.get('warning') %}
+            <div class="alert alert-warning" style="margin-bottom:.75rem">{{ ust.warning }}</div>
+          {% endif %}
           <div class="unit-body-grid">
             <div class="unit-body-left">
               <table class="info-table">
@@ -89,15 +92,22 @@
               </table>
             </div>
             <div class="unit-body-right">
-              <button class="btn btn-sm" style="align-self:flex-start"
-                      hx-get="/data/containers/{{ data_key }}/units/{{ unit_key }}/plot"
-                      hx-target="#plot-{{ data_key }}-{{ unit_key }}"
-                      hx-swap="innerHTML"
-                      hx-indicator="#sp-{{ data_key }}-{{ unit_key }}">
-                <svg viewBox="0 0 20 20" width="15" height="15" fill="currentColor" style="flex-shrink:0"><path d="M2 11a1 1 0 011-1h2a1 1 0 011 1v5a1 1 0 01-1 1H3a1 1 0 01-1-1v-5zM8 7a1 1 0 011-1h2a1 1 0 011 1v9a1 1 0 01-1 1H9a1 1 0 01-1-1V7zM14 4a1 1 0 011-1h2a1 1 0 011 1v12a1 1 0 01-1 1h-2a1 1 0 01-1-1V4z"/></svg>
-                Show counts spectrum
-                <span id="sp-{{ data_key }}-{{ unit_key }}" class="htmx-indicator"><span class="spinner"></span></span>
-              </button>
+              <div class="plot-controls-row" style="margin-bottom:.4rem">
+                <select id="dstyle-{{ data_key }}-{{ unit_key }}" class="param-select" style="width:auto">
+                  <option value="CE" selected>CE (counts/s/keV)</option>
+                  <option value="CC">CC (counts/s/ch)</option>
+                </select>
+                <button class="btn btn-sm"
+                        hx-get="/data/containers/{{ data_key }}/units/{{ unit_key }}/plot"
+                        hx-vals='js:{style: document.getElementById("dstyle-{{ data_key }}-{{ unit_key }}").value}'
+                        hx-target="#plot-{{ data_key }}-{{ unit_key }}"
+                        hx-swap="innerHTML"
+                        hx-indicator="#sp-{{ data_key }}-{{ unit_key }}">
+                  <svg viewBox="0 0 20 20" width="15" height="15" fill="currentColor" style="flex-shrink:0"><path d="M2 11a1 1 0 011-1h2a1 1 0 011 1v5a1 1 0 01-1 1H3a1 1 0 01-1-1v-5zM8 7a1 1 0 011-1h2a1 1 0 011 1v9a1 1 0 01-1 1H9a1 1 0 01-1-1V7zM14 4a1 1 0 011-1h2a1 1 0 011 1v12a1 1 0 01-1 1h-2a1 1 0 01-1-1V4z"/></svg>
+                  Show counts spectrum
+                  <span id="sp-{{ data_key }}-{{ unit_key }}" class="htmx-indicator"><span class="spinner"></span></span>
+                </button>
+              </div>
               <div id="plot-{{ data_key }}-{{ unit_key }}" class="unit-plot"></div>
             </div>
           </div>
@@ -170,17 +180,37 @@
           </div>
         </details>
 
+        <details class="form-details">
+          <summary>OGIP Type II indices <span class="caption">(optional — PHA2 / RSP2 / RMF2 / ARF2)</span></summary>
+          <div class="form-details-body">
+            <p class="field-hint" style="margin-top:0">
+              Leave blank for Type I files. <code>src</code>/<code>bkg</code> use 0-based PHA2 row index;
+              <code>rsp</code>/<code>rmf</code>/<code>arf</code> use 1-based <code>EXTVER</code>.
+            </p>
+            <div class="form-row-5">
+              <div class="form-group"><label>src row (0+)</label><input type="number" name="src_idx" min="0" step="1" placeholder="—" /></div>
+              <div class="form-group"><label>bkg row (0+)</label><input type="number" name="bkg_idx" min="0" step="1" placeholder="—" /></div>
+              <div class="form-group"><label>rsp ext (1+)</label><input type="number" name="rsp_idx" min="1" step="1" placeholder="—" /></div>
+              <div class="form-group"><label>rmf ext (1+)</label><input type="number" name="rmf_idx" min="1" step="1" placeholder="—" /></div>
+              <div class="form-group"><label>arf ext (1+)</label><input type="number" name="arf_idx" min="1" step="1" placeholder="—" /></div>
+            </div>
+          </div>
+        </details>
+
         <div class="form-row">
           <div class="form-group">
             <label>Fit statistic</label>
             <select name="stat">
               <option value="pgstat" selected>pgstat — Poisson source + Gaussian background</option>
-              <option value="cstat">cstat — Cash statistic</option>
-              <option value="ppstat">ppstat — Poisson source + Poisson background</option>
-              <option value="pstat">pstat — Poisson data</option>
+              <option value="cstat">cstat — Cash statistic (requires bkg)</option>
+              <option value="ppstat">ppstat — Poisson source + Poisson background (requires bkg)</option>
+              <option value="pstat">pstat — Poisson source only (no bkg)</option>
               <option value="gstat">gstat — Gaussian data</option>
               <option value="chi2">chi2 — chi-squared</option>
             </select>
+            <p class="field-hint">
+              <code>cstat</code> / <code>ppstat</code> require a background file; use <code>pstat</code> when fitting source-only Poisson counts.
+            </p>
           </div>
 
           <div class="form-group">
@@ -192,10 +222,21 @@
         <details class="form-details">
           <summary>Grouping</summary>
           <div class="form-details-body">
-            <div class="form-row-3">
+            <div class="form-group" style="max-width:300px;margin-bottom:.75rem">
+              <label>Method</label>
+              <select name="grpg_method">
+                <option value="threshold" selected>threshold — merge until thresholds are met</option>
+                <option value="optimal">optimal — Kaastra &amp; Bleeker (2016) optimal binning</option>
+              </select>
+            </div>
+            <div class="form-row-4">
               <div class="form-group">
                 <label>min counts</label>
                 <input type="number" name="grpg_min_evt" step="1" placeholder="—" />
+              </div>
+              <div class="form-group">
+                <label>min net counts</label>
+                <input type="number" name="grpg_min_nevt" step="1" placeholder="—" />
               </div>
               <div class="form-group">
                 <label>min sigma</label>
@@ -212,10 +253,21 @@
         <details class="form-details">
           <summary>Rebinning</summary>
           <div class="form-details-body">
-            <div class="form-row-3">
+            <div class="form-group" style="max-width:300px;margin-bottom:.75rem">
+              <label>Method</label>
+              <select name="rebn_method">
+                <option value="threshold" selected>threshold — merge until thresholds are met</option>
+                <option value="optimal">optimal — Kaastra &amp; Bleeker (2016) optimal binning</option>
+              </select>
+            </div>
+            <div class="form-row-4">
               <div class="form-group">
                 <label>min counts</label>
                 <input type="number" name="rebn_min_evt" step="1" placeholder="—" />
+              </div>
+              <div class="form-group">
+                <label>min net counts</label>
+                <input type="number" name="rebn_min_nevt" step="1" placeholder="—" />
               </div>
               <div class="form-group">
                 <label>min sigma</label>
@@ -229,10 +281,33 @@
           </div>
         </details>
 
-        <div class="form-group" style="max-width:220px">
-          <label>Spectral time <span class="caption">(s)</span></label>
-          <input type="number" name="time" step="any" placeholder="optional — for time-dependent models" />
+        <div class="form-row">
+          <div class="form-group">
+            <label>Spectral time <span class="caption">(s — scalar or interval)</span></label>
+            <input type="text" name="time" placeholder="optional — e.g. 5.0 or 0, 10" />
+            <p class="field-hint">Single epoch or <code>t1, t2</code> interval for time-dependent models.</p>
+          </div>
+          <div class="form-group">
+            <label>Statistic weight <span class="caption">(optional)</span></label>
+            <input type="number" name="weight" step="any" min="0" placeholder="1.0" />
+          </div>
         </div>
+
+        <details class="form-details">
+          <summary>Integration grid <span class="caption">(optional — negrid / ntgrid)</span></summary>
+          <div class="form-details-body">
+            <div class="form-row">
+              <div class="form-group">
+                <label>negrid <span class="caption">(energy nodes per channel)</span></label>
+                <input type="number" name="negrid" min="1" step="1" placeholder="5" />
+              </div>
+              <div class="form-group">
+                <label>ntgrid <span class="caption">(time nodes per interval)</span></label>
+                <input type="number" name="ntgrid" min="1" step="1" placeholder="5" />
+              </div>
+            </div>
+          </div>
+        </details>
 
         <div class="form-footer">
           <button type="submit" class="btn btn-primary">
