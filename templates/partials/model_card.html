@@ -153,6 +153,12 @@
                           <option value="true"  {% if val %}selected{% endif %}>true</option>
                           <option value="false" {% if not val %}selected{% endif %}>false</option>
                         </select>
+                      {% elif val is none %}
+                        <input type="text" name="cfg_{{ idx }}"
+                               value="" placeholder="None (optional)" class="param-input" />
+                      {% elif val is string %}
+                        <input type="text" name="cfg_{{ idx }}"
+                               value="{{ val }}" class="param-input" />
                       {% else %}
                         <input type="number" name="cfg_{{ idx }}"
                                value="{{ val }}" step="any" class="param-input" />
@@ -237,10 +243,10 @@
 
             <div class="overlay-row">
               <label class="caption" style="min-width:3.5rem">E (log₁₀ keV)</label>
-              <input id="celo-{{ mkey }}-{{ ckey }}" type="number" step="0.5" value="0"
+              <input id="celo-{{ mkey }}-{{ ckey }}" type="number" step="any" value="0"
                      class="param-input" style="width:62px" />
               <span class="caption">–</span>
-              <input id="cehi-{{ mkey }}-{{ ckey }}" type="number" step="0.5" value="4"
+              <input id="cehi-{{ mkey }}-{{ ckey }}" type="number" step="any" value="4"
                      class="param-input" style="width:62px" />
             </div>
 
@@ -374,9 +380,9 @@
 
               <div class="overlay-row">
                 <label class="caption" style="min-width:3.5rem">E (log₁₀ keV)</label>
-                <input id="melo-{{ mkey }}" type="number" step="0.5" value="0" class="param-input" style="width:60px" />
+                <input id="melo-{{ mkey }}" type="number" step="any" value="0" class="param-input" style="width:60px" />
                 <span class="caption">–</span>
-                <input id="mehi-{{ mkey }}" type="number" step="0.5" value="4" class="param-input" style="width:60px" />
+                <input id="mehi-{{ mkey }}" type="number" step="any" value="4" class="param-input" style="width:60px" />
               </div>
 
               <div class="overlay-row">

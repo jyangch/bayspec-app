@@ -442,29 +442,29 @@
         <div class="form-group fg-emcee"
              {% if cur_sampler != 'emcee' %}style="display:none"{% endif %}>
           <label>nstep <span class="caption">(MCMC steps)</span></label>
-          <input type="number" name="nstep" value="{{ ist.get('nstep', 3000) }}" min="100" step="100" />
+          <input type="number" name="nstep" value="{{ ist.get('nstep', 3000) }}" min="10" step="1" />
         </div>
         <div class="form-group fg-emcee"
              {% if cur_sampler != 'emcee' %}style="display:none"{% endif %}>
           <label>discard <span class="caption">(burn-in steps)</span></label>
-          <input type="number" name="discard" value="{{ ist.get('discard', 500) }}" min="0" step="100" />
+          <input type="number" name="discard" value="{{ ist.get('discard', 500) }}" min="0" step="1" />
         </div>
 
         <div class="form-group fg-nlive"
              {% if not is_nlive_sampler %}style="display:none"{% endif %}>
           <label>nlive <span class="caption">(live points)</span></label>
-          <input id="inp-nlive" type="number" name="nlive" value="{{ ist.get('nlive', 500) }}" min="50" step="50"
+          <input id="inp-nlive" type="number" name="nlive" value="{{ ist.get('nlive', 500) }}" min="40" step="1"
                  oninput="this.dataset.userEdited='true'" />
         </div>
         <div class="form-group fg-nautilus"
              {% if cur_sampler != 'nautilus' %}style="display:none"{% endif %}>
           <label>neff <span class="caption">(effective sample size)</span></label>
-          <input type="number" name="neff" value="{{ ist.get('neff', 3000) }}" min="100" step="500" />
+          <input type="number" name="neff" value="{{ ist.get('neff', 3000) }}" min="50" step="1" />
         </div>
         <div class="form-group fg-dlogz"
              {% if cur_sampler not in ('ultranest', 'dynesty') %}style="display:none"{% endif %}>
           <label>dlogz <span class="caption">(evidence tolerance)</span></label>
-          <input type="number" name="dlogz" value="{{ ist.get('dlogz', 0.5) }}" min="0.01" step="0.1" />
+          <input type="number" name="dlogz" value="{{ ist.get('dlogz', 0.5) }}" min="0.001" step="any" />
         </div>
         <div class="form-group fg-ultranest"
              {% if cur_sampler != 'ultranest' %}style="display:none"{% endif %}>
@@ -523,7 +523,7 @@
         <div class="form-group fg-iminuit"
              {% if cur_sampler != 'iminuit' %}style="display:none"{% endif %}>
           <label>ncall <span class="caption">(Migrad call budget)</span></label>
-          <input type="number" name="ncall" value="{{ ist.get('ncall', 10000) }}" min="100" step="1000" />
+          <input type="number" name="ncall" value="{{ ist.get('ncall', 10000) }}" min="100" step="1" />
         </div>
 
         <div class="form-group" style="grid-column: 1 / -1">
@@ -642,7 +642,9 @@
         <div class="ptab-empty">Click <strong>Corner</strong> to render.</div>
       </div>
 
-      <div id="ptab-spectra" class="ptab-panel" data-url="/infer/plots/spectra">
+      <div id="ptab-spectra" class="ptab-panel"
+           data-url="/infer/plots/spectra"
+           data-target="#spectra-plot-container">
         <div class="plot-controls-row" style="margin-bottom:.6rem">
           <label class="caption">Style</label>
           <select id="spectra-style" class="param-select" style="width:auto">
@@ -714,10 +716,10 @@
 
                     <div class="overlay-row">
                       <label class="caption" style="min-width:3.5rem">E (log₁₀ keV)</label>
-                      <input id="mpelo-{{ loop.index0 }}" type="number" step="0.5" value="0"
+                      <input id="mpelo-{{ loop.index0 }}" type="number" step="any" value="0"
                              class="param-input" style="width:60px" />
                       <span class="caption">–</span>
-                      <input id="mpehi-{{ loop.index0 }}" type="number" step="0.5" value="4"
+                      <input id="mpehi-{{ loop.index0 }}" type="number" step="any" value="4"
                              class="param-input" style="width:60px" />
                     </div>
 
@@ -779,7 +781,7 @@
           </div>
           <div class="form-group">
             <label>negrid</label>
-            <input type="number" name="negrid" value="1000" min="2" step="100" class="param-input" style="width:84px" required />
+            <input type="number" name="negrid" value="1000" min="2" step="1" class="param-input" style="width:84px" required />
           </div>
           <div class="form-group">
             <label>T <span class="caption">(s, optional)</span></label>
@@ -809,14 +811,13 @@
 </div>
 
 <script>
-const _SAMPLER_DEFAULT_NLIVE = {
-  ultranest: 400,
-  dynesty: 500,
-  nautilus: 1000,
-  multinest: 500,
-};
-
 function updateSampler(radioElem) {
+  const defaultNlive = {
+    ultranest: 400,
+    dynesty: 500,
+    nautilus: 1000,
+    multinest: 500,
+  };
   const val = radioElem.value;
   document.querySelectorAll('.sampler-card').forEach(card => {
     const input = card.querySelector('input[type=radio]');
@@ -855,8 +856,8 @@ function updateSampler(radioElem) {
   });
 
   const nliveInp = document.getElementById('inp-nlive');
-  if (nliveInp && isNlive && nliveInp.dataset.userEdited !== 'true' && _SAMPLER_DEFAULT_NLIVE[val]) {
-    nliveInp.value = _SAMPLER_DEFAULT_NLIVE[val];
+  if (nliveInp && isNlive && nliveInp.dataset.userEdited !== 'true' && defaultNlive[val]) {
+    nliveInp.value = defaultNlive[val];
   }
 }
 
@@ -891,7 +892,7 @@ function showPTab(name, btn) {
   if (panel.dataset.loaded !== 'true' && panel.dataset.url) {
     panel.dataset.loaded = 'true';
     htmx.ajax('GET', panel.dataset.url, {
-      target: '#ptab-' + name,
+      target: panel.dataset.target || ('#ptab-' + name),
       swap: 'innerHTML',
       indicator: '#spinner-' + name,
     });

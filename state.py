@@ -6,9 +6,10 @@ import uuid
 _sessions: dict[str, dict[str, Any]] = {}
 
 
-def _new() -> dict[str, Any]:
+def _new(session_id: str | None = None) -> dict[str, Any]:
     """Create a fresh per-session state dictionary with bayspec 0.5.0 defaults."""
 
+    default_savepath = f'output/{session_id[:8]}' if session_id else 'output'
     return {
         # {data_key: bayspec.data.data.Data} -- Data container holds {unit_key: DataUnit}
         'data': {},
@@ -37,14 +38,14 @@ def _new() -> dict[str, Any]:
             'n_workers': 1,
             'random_seed': None,
             'ncall': 10000,
-            'savepath': 'output',
+            'savepath': default_savepath,
             'resume': False,
             'result': None,
             'stat_ic': None,
             'posterior': None,
             'error': None,
             # Run history -- list of {sampler, when, elapsed, posterior,
-            # savepath, pair_hash, result_html, stat_ic_html}; latest at
+            # savepath, pair_hash, pairs, result_html, stat_ic_html}; latest at
             # index 0, capped at 3.
             'history': [],
             'history_idx': 0,
@@ -58,7 +59,7 @@ def get(session_id: str) -> dict[str, Any]:
     """Return the session dictionary for ``session_id``, creating one if absent."""
 
     if session_id not in _sessions:
-        _sessions[session_id] = _new()
+        _sessions[session_id] = _new(session_id)
 
     return _sessions[session_id]
 

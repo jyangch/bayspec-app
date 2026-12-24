@@ -46,6 +46,10 @@
     <div class="alert alert-danger" style="margin-top:.5rem">{{ dst.bind_error }}</div>
   {% endif %}
 
+  {% if dst.get('unit_error') %}
+    <div class="alert alert-danger" style="margin-top:.5rem">{{ dst.unit_error }}</div>
+  {% endif %}
+
   {% if not s.model %}
   {% endif %}
 
@@ -154,7 +158,7 @@
       >
         <div class="form-group">
           <label>Unit name <span class="caption">(optional)</span></label>
-          <input type="text" name="unit_key" placeholder="auto-assigned if empty, e.g. unit{{ next_unit_n }}" />
+          <input type="text" name="unit_key" placeholder="auto-assigned if empty, e.g. unit{{ d.data|length + 1 }}" />
         </div>
 
         <div class="form-group">
@@ -240,7 +244,7 @@
               </div>
               <div class="form-group">
                 <label>min sigma</label>
-                <input type="number" name="grpg_min_sigma" step="0.1" placeholder="—" />
+                <input type="number" name="grpg_min_sigma" step="any" placeholder="—" />
               </div>
               <div class="form-group">
                 <label>max bins</label>
@@ -271,7 +275,7 @@
               </div>
               <div class="form-group">
                 <label>min sigma</label>
-                <input type="number" name="rebn_min_sigma" step="0.1" placeholder="—" />
+                <input type="number" name="rebn_min_sigma" step="any" placeholder="—" />
               </div>
               <div class="form-group">
                 <label>max bins</label>

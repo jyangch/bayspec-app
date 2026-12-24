@@ -1,5 +1,6 @@
 import asyncio
 import contextlib
+import html as html_lib
 import importlib.util
 import json
 import math
@@ -386,6 +387,23 @@ def _classify_spec_file(filename: str) -> str | None:
     return None
 
 
+def _normalize_plotly_fig(fig) -> None:
+    """Apply subtle gridlines and unescape HTML entities in axis titles and hover templates."""
+
+    for ax in fig.layout:
+        if ax.startswith('xaxis') or ax.startswith('yaxis'):
+            fig.layout[ax].update(showgrid=True, gridcolor='#F1F5F9')
+            title_obj = getattr(fig.layout[ax], 'title', None)
+            title_text = getattr(title_obj, 'text', None)
+            if title_text:
+                fig.layout[ax].title.text = html_lib.unescape(title_text)
+    for trace in fig.data:
+        if getattr(trace, 'name', None):
+            trace.name = html_lib.unescape(trace.name)
+        if getattr(trace, 'hovertemplate', None):
+            trace.hovertemplate = html_lib.unescape(trace.hovertemplate)
+
+
 def _counts_plot_div(unit, style: str = 'CE') -> str:
     """Render a DataUnit spectrum via bayspec 0.5+ ``Plot.dataunit``."""
 
@@ -413,9 +431,7 @@ def _counts_plot_div(unit, style: str = 'CE') -> str:
         paper_bgcolor='#FFFFFF',
         plot_bgcolor='#FFFFFF',
     )
-    for ax in fig.layout:
-        if ax.startswith('xaxis') or ax.startswith('yaxis'):
-            fig.layout[ax].update(showgrid=True, gridcolor='#F1F5F9')
+    _normalize_plotly_fig(fig)
     return pyo.plot(fig, output_type='div', include_plotlyjs=False)
 
 
@@ -491,6 +507,9 @@ async def delete_container(data_key: str, request: Request):
     sid, s, _ = _session(request)
     s['data'].pop(data_key, None)
     s['data_state'].pop(data_key, None)
+    for mst in s.get('model_state', {}).values():
+        if mst.get('data_binding') == data_key:
+            mst['data_binding'] = None
     import shutil
 
     container_dir = UPLOAD_DIR / sid / data_key
@@ -624,8 +643,11 @@ async def add_unit_to_container(
         'error': None,
     }
 
+    dst['unit_error'] = None
+
     if paths['src'] is None:
         form_state['error'] = 'Source file (src) is required.'
+        dst['unit_error'] = f"{requested}: {form_state['error']}"
         dst['units'][requested] = form_state
         return _render_container_s(data_key, s, request)
 
@@ -634,6 +656,7 @@ async def add_unit_to_container(
             f"Statistic '{stat}' requires a background spectrum (bkg). "
             "Upload a background file or switch to 'pstat' for source-only Poisson data."
         )
+        dst['unit_error'] = f"{requested}: {form_state['error']}"
         dst['units'][requested] = form_state
         return _render_container_s(data_key, s, request)
 
@@ -706,6 +729,7 @@ async def add_unit_to_container(
         container[requested] = du
     except Exception as exc:
         form_state['error'] = str(exc)
+        dst['unit_error'] = f'{requested}: {exc}'
 
     dst['units'][requested] = form_state
     return _render_container_s(data_key, s, request)
@@ -896,6 +920,9 @@ async def delete_model(mkey: str, request: Request):
     s['model_component'].pop(mkey, None)
     s['model_state'].pop(mkey, None)
     s['model'].pop(mkey, None)
+    for dst in s.get('data_state', {}).values():
+        if dst.get('model_binding') == mkey:
+            dst['model_binding'] = None
     resp = _render_model_list(s, request)
     if is_new:
         resp.set_cookie(SESSION_COOKIE, sid, httponly=True, samesite='lax')
@@ -1075,6 +1102,11 @@ async def update_component(mkey: str, ckey: str, request: Request):
     comp = s['model_component'].get(mkey, {}).get(ckey)
     if comp is None:
         return _render_model_card(mkey, s, request)
+
+    mst = s['model_state'].setdefault(mkey, {})
+    mst['error'] = None
+    params_before = list(comp.params.keys())
+
     cfg_dict = comp.cfg_info.data_dict
     for idx, param, orig_val in zip(
         cfg_dict['cfg#'], cfg_dict['Parameter'], cfg_dict['Value'], strict=False
@@ -1083,18 +1115,31 @@ async def update_component(mkey: str, ckey: str, request: Request):
         if field not in form:
             continue
         raw = str(form[field])
+        stripped = raw.strip()
         try:
             if isinstance(orig_val, bool):
-                new_val = raw == 'true'
+                new_val = stripped == 'true'
             elif isinstance(orig_val, int):
-                new_val = int(float(raw))
+                new_val = int(float(stripped))
             elif isinstance(orig_val, str):
-                new_val = raw
+                new_val = stripped
+            elif stripped == '' or stripped.lower() == 'none':
+                new_val = None
             else:
-                new_val = float(raw)
+                new_val = float(stripped)
             comp.config[param].val = new_val
-        except (ValueError, TypeError):
-            pass
+            # Trigger dynamic param/config validation immediately so bad values roll back cleanly.
+            _ = comp.par_info
+        except (ValueError, TypeError) as exc:
+            comp.config[param].val = orig_val
+            mst['error'] = f'Invalid config value for {param}: {exc}'
+            return _render_model_card(mkey, s, request)
+
+    # If changing a Cfg altered the parameter schema (e.g. cpl.vfv_peak or uzsync.time_dependent),
+    # skip applying stale par_* form values from the previous schema and re-render the new table.
+    if list(comp.params.keys()) != params_before:
+        return _render_model_card(mkey, s, request)
+
     par_dict = comp.par_info.data_dict
     for idx, param, orig_prior in zip(
         par_dict['par#'], par_dict['Parameter'], par_dict['Prior'], strict=False
@@ -1102,8 +1147,10 @@ async def update_component(mkey: str, ckey: str, request: Request):
         val_field = f'par_val_{idx}'
         prior_field = f'par_prior_{idx}'
         if val_field in form:
-            with contextlib.suppress(ValueError, TypeError):
+            try:
                 comp.params[param].val = float(str(form[val_field]))
+            except (ValueError, TypeError) as exc:
+                mst['error'] = f'Invalid value for {param}: {exc}'
         if prior_field in form:
             new_prior = str(form[prior_field]).strip()
             if new_prior and new_prior != orig_prior:
@@ -1112,8 +1159,8 @@ async def update_component(mkey: str, ckey: str, request: Request):
                     comp.params[param].frozen = frozen
                     if not frozen:
                         comp.params[param].prior = prior_obj
-                except (ValueError, KeyError):
-                    pass
+                except (ValueError, KeyError) as exc:
+                    mst['error'] = f'Invalid prior for {param}: {exc}'
     return _render_model_card(mkey, s, request)
 
 
@@ -1463,9 +1510,7 @@ def _spectra_plot_div(post, style: str = 'CE', rebin: bool = True) -> str:
         paper_bgcolor='#FFFFFF',
         plot_bgcolor='#FFFFFF',
     )
-    for ax in fig.layout:
-        if ax.startswith('xaxis') or ax.startswith('yaxis'):
-            fig.layout[ax].update(showgrid=True, gridcolor='#F1F5F9')
+    _normalize_plotly_fig(fig)
     return pyo.plot(fig, output_type='div', include_plotlyjs=False)
 
 
@@ -1674,10 +1719,7 @@ async def manual_fit_plot(request: Request):
             paper_bgcolor='#FFFFFF',
             plot_bgcolor='#FFFFFF',
         )
-        for ax in fig.fig.layout:
-            if ax.startswith('xaxis') or ax.startswith('yaxis'):
-                fig.fig.layout[ax].update(showgrid=True, gridcolor='#F1F5F9')
-
+        _normalize_plotly_fig(fig.fig)
         return HTMLResponse(pyo.plot(fig.fig, output_type='div', include_plotlyjs=False))
     except Exception as exc:
         return HTMLResponse(f"<p class='alert alert-danger'>Plot error: {exc}</p>")
@@ -1933,6 +1975,9 @@ async def run_infer(
             return _render_infer_panel(s, request)
         if sampler == 'emcee' and discard >= nstep:
             ist['error'] = f'emcee discard ({discard}) must be smaller than nstep ({nstep}).'
+            return _render_infer_panel(s, request)
+        if sampler == 'ultranest' and nlive < 40:
+            ist['error'] = f'ultranest requires nlive >= 40 (got {nlive}).'
             return _render_infer_panel(s, request)
 
         s['infer'] = infer_obj
@@ -2224,7 +2269,7 @@ async def infer_flux(
     try:
         parsed_time = _parse_time_input(time)
         use_truth = (
-            getattr(post, 'analyzer_type', '') == 'bootstrap'
+            'bootstrap' in str(getattr(post, 'analyzer_type', '')).lower()
             and hasattr(post, 'par_truth')
             and None not in post.par_truth
         )
@@ -2320,15 +2365,27 @@ async def infer_download(request: Request):
     _, s, _ = _session(request)
     ist = s['infer_state']
     post = ist.get('posterior')
-    infer = s.get('infer')
+    history = ist.get('history', [])
+    hidx = ist.get('history_idx', 0)
+    active_entry = history[hidx] if history and 0 <= hidx < len(history) else None
+    infer = getattr(post, 'infer', None) if post is not None else None
+    if infer is None:
+        infer = s.get('infer')
     if post is None or infer is None:
         return PlainTextResponse('No posterior available — run inference first.', status_code=404)
 
-    savepath = ist.get('savepath', 'output')
+    savepath = (
+        active_entry.get('savepath')
+        if active_entry and active_entry.get('savepath')
+        else ist.get('savepath', 'output')
+    )
     # Resolve relative to app working directory
     if not os.path.isabs(savepath):
         savepath = os.path.join(os.getcwd(), savepath)
     os.makedirs(savepath, exist_ok=True)
+    stale_err_log = os.path.join(savepath, 'save_errors.log')
+    if os.path.exists(stale_err_log):
+        os.remove(stale_err_log)
 
     errors = []
 
@@ -2579,7 +2636,7 @@ async def import_config(request: Request, config_file: UploadFile = File(...)):
     Returns a tiny HTMX fragment plus an HX-Refresh header so the active
     page reloads with the imported values picked up by every form.
     """
-    _, s, _ = _session(request)
+    sid, s, _ = _session(request)
     blob = await config_file.read()
 
     try:
@@ -2598,12 +2655,15 @@ async def import_config(request: Request, config_file: UploadFile = File(...)):
             status_code=400,
         )
 
+    defaults = state._new(sid)
     for state_key in ('data_state', 'model_state', 'infer_state', 'editor_state'):
         loaded = cfg.get(state_key)
         if isinstance(loaded, dict):
+            merged = dict(defaults.get(state_key, {}))
+            merged.update(loaded)
             target = s.setdefault(state_key, {})
             target.clear()
-            target.update(loaded)
+            target.update(merged)
 
     # Drop derived caches — they must be rebuilt from the imported intent.
     s['data'] = {}
@@ -2676,9 +2736,9 @@ async def reset_confirm():
 @app.post('/config/reset', response_class=HTMLResponse)
 async def reset_session(request: Request):
     """Wipe the session back to initial state, preserving custom_models."""
-    _, s, _ = _session(request)
+    sid, s, _ = _session(request)
     custom = s.get('custom_models') or {}
-    fresh = state._new()
+    fresh = state._new(sid)
     fresh['custom_models'] = custom
     s.clear()
     s.update(fresh)
