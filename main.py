@@ -86,13 +86,16 @@ def _has_custom_model_in_pairs(s: dict, pairs: list[dict] | None = None) -> bool
     return False
 
 
+__version__ = '0.5.0'
+
 _AVAILABLE_BACKENDS = _detect_available_backends()
 
-app = FastAPI(title='BaySpec App')
+app = FastAPI(title='BaySpec App', version=__version__)
 app.mount('/static', StaticFiles(directory='static'), name='static')
 templates = Jinja2Templates(directory='templates')
 templates.env.globals['zip'] = zip
 templates.env.globals['local_model_names'] = list(_local_models.keys())
+templates.env.globals['app_version'] = __version__
 templates.env.globals['bayspec_version'] = bayspec.__version__
 templates.env.globals['available_backends'] = _AVAILABLE_BACKENDS
 templates.env.globals['cpu_count'] = _CPU_COUNT

@@ -1,3 +1,9 @@
+[project]
+name = "bayspec-app"
+version = "0.5.0"
+description = "A browser-based Bayesian spectral fitting workbench for BaySpec."
+requires-python = ">=3.12"
+
 [tool.ruff]
 line-length = 100
 indent-width = 4

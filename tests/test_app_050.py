@@ -87,18 +87,27 @@ def _setup_pl_fit(client: TestClient, *, weight: str = '', freeze_alpha: bool = 
 
 
 def test_pages_branding_and_agg_backend(client: TestClient):
-    """Verify matplotlib Agg backend, 0.5.0 metadata, and bayspec-app links."""
+    """Verify matplotlib Agg backend, 0.5.0 metadata, synced logo, and bayspec-app links."""
 
     assert matplotlib.get_backend().lower() == 'agg'
+    assert main.__version__ == '0.5.0'
+    assert main.app.version == '0.5.0'
 
     home = client.get('/')
     assert home.status_code == 200
     assert 'BaySpec App' in home.text
+    assert 'v0.5.0' in home.text
+    assert '/static/logo.svg' in home.text
     assert 'bayspec-app' in home.text
     assert 'bayspec_app' not in home.text
     assert 'ultranest' in home.text
     assert 'dynesty' in home.text
     assert 'nautilus' in home.text
+
+    for logo_path in ('/static/logo.svg', '/static/logo-dark.svg'):
+        logo_resp = client.get(logo_path)
+        assert logo_resp.status_code == 200
+        assert 'viewBox="0 0 284.25 64"' in logo_resp.text
 
     for path in ('/data', '/model', '/infer'):
         assert client.get(path).status_code == 200

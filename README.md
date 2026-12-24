@@ -1,6 +1,9 @@
 <p align="center">
   <a href="https://huggingface.co/spaces/jyangch/bayspec">
-    <img src="static/logo.svg" alt="BaySpec App" height="72">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="static/logo-dark.svg">
+      <img src="static/logo.svg" alt="BaySpec App" width="320">
+    </picture>
   </a>
 </p>
 
@@ -11,9 +14,10 @@
 
 <p align="center">
   <a href="https://huggingface.co/spaces/jyangch/bayspec"><img alt="Live demo on Hugging Face Spaces" src="https://img.shields.io/badge/Space-Live%20demo-FFD21E?labelColor=1f2937"></a>
-  <a href="https://pypi.org/project/bayspec/"><img alt="Powered by bayspec" src="https://img.shields.io/badge/engine-bayspec-4F46E5?labelColor=1f2937"></a>
+  <img alt="Version 0.5.0" src="https://img.shields.io/badge/version-0.5.0-4F46E5?labelColor=1f2937">
+  <a href="https://pypi.org/project/bayspec/"><img alt="Powered by bayspec 0.5.0" src="https://img.shields.io/badge/engine-bayspec%200.5.0-06B6D4?labelColor=1f2937"></a>
   <img alt="Python 3.12+" src="https://img.shields.io/badge/python-3.12%2B-3776AB?labelColor=1f2937&logo=python&logoColor=white">
-  <a href="LICENSE"><img alt="License GPL-3.0" src="https://img.shields.io/badge/license-GPL--3.0-06B6D4?labelColor=1f2937"></a>
+  <a href="LICENSE"><img alt="License GPL-3.0" src="https://img.shields.io/badge/license-GPL--3.0-9CA3AF?labelColor=1f2937"></a>
 </p>
 
 ---
@@ -118,7 +122,8 @@ state.py             Per-session in-memory state store (cookie-keyed)
 templates/           Jinja2 templates (base.html + one per page + partials)
 static/style.css     UI styles (design tokens, components, layout)
 static/app.js        Tiny client-side glue (HTMX is the main driver)
-static/logo.svg      The badge above
+static/logo.svg      Light-mode BaySpec logo (synced with bayspec)
+static/logo-dark.svg Dark-mode BaySpec logo (synced with bayspec)
 docs/                Internal conventions (docstring standard, etc.)
 ```
 
